@@ -109,8 +109,9 @@ priv fn bench_k2_discover(mut read: Qv2Read, req: BenchK2Ask, bencher_lin: blood
             }
             if explicit_dir || raw.contains("/") { return bench_k2_missing(raw, req.fmt) }
         }
-        let exact: Vec<u64> = [i for i in 0..rows.len() if rows[i].name == raw]
-        let found: Vec<u64> = if exact.len() != 0 { exact } else { [i for i in 0..rows.len() if rows[i].name.ends_with(".$raw") || rows[i].input.name.label == raw] }
+        let lookup = normalize_raw_ident_path(raw)
+        let exact: Vec<u64> = [i for i in 0..rows.len() if rows[i].name == lookup]
+        let found: Vec<u64> = if exact.len() != 0 { exact } else { [i for i in 0..rows.len() if rows[i].name.ends_with(".$lookup") || rows[i].input.name.label == lookup] }
         if found.len() == 0 { return bench_k2_missing(raw, req.fmt) }
         if found.len() > 1 {
             let candidates: Vec<str> = [rows[i].name.clone() for i in found]
