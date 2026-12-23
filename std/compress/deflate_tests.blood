@@ -1259,7 +1259,7 @@ test "Huffman tables, compact tails, code_find boundaries, and Kraft validation"
     assert compact_build_table(SKEW_16, COMPACT_LIT_BITS, false, mut cmeta, mut ctbl) == COMPACT_LIT_BITS
     code_fill_tail(SKEW_16, 10, mut c)
     compact_fill_tail(SKEW_16, COMPACT_LIT_BITS, mut cmeta, mut csorted)
-    for symbol in 0..16u64 {
+    for symbol in 0..SKEW_16.len() {
         let (width, code) = (SKEW_16[symbol].to_u64(), (1u64 << symbol) - 1)
         let want = width | (symbol << 8)
         for suffix in 0..(1u64 << (15 - width)) {
@@ -1285,7 +1285,7 @@ test "Huffman tables, compact tails, code_find boundaries, and Kraft validation"
     code_fill_tail(DIST_TREE_32, 10, mut c32)
     compact_fill_tail(DIST_TREE_32, COMPACT_DIST_BITS, mut m32, mut s32)
     let codes32 = canonical_codes(DIST_TREE_32)
-    for symbol in 0..32u64 {
+    for symbol in 0..DIST_TREE_32.len() {
         let (w, code) = (DIST_TREE_32[symbol].to_u64(), codes32[symbol].to_u64())
         let (want, hi) = (w | (symbol << 8), code | (((1u64 << (15 - w)) - 1) << w))
         assert code_find(c32, code) == want
@@ -1331,7 +1331,7 @@ test "Huffman tables, compact tails, code_find boundaries, and Kraft validation"
     assert code_is_whole(dc)
     for s in 0..25u64 { assert code_find(lc, fcodes[s].to_u64()) == (flens[s].to_u64() | (s << 8)) }
     fill_number_table(dc, 9, 30, DIST_BASE, DIST_EXTRA, mut bt, mut bs)
-    for s in 0..30u64 {
+    for s in 0..DIST_TREE_30.len() {
         assert code_find(dc, dcodes[s].to_u64()) == (DIST_TREE_30[s].to_u64() | (s << 8))
         assert bt[dcodes[s].to_u64() & 511].to_u64() == (if DIST_TREE_30[s] <= 9 { DIST_TREE_30[s].to_u64() + DIST_EXTRA[s].to_u64() } else { NUMBER_TAG })
     }
@@ -2487,7 +2487,7 @@ test "deflate levels, text and random choice, multi-block, clamping, and append"
         for lv in [0u8, 1, 3, 4, 6, 9] { assert_raw_rt(deflate_level(buf.view_of(), lv), buf.view_of())? }
     }
     let (mix, line, pat) = (Vec.with_capacity_u8(110_000), b"the quick brown fox jumps over the lazy dog! ", prng_bytes(0x7777_8888_9999_aaaa, 259))
-    for i in 0..24_576u64 { mix.push(line[i % 45]) }
+    for i in 0..24_576u64 { mix.push(line[i % line.len()]) }
     for i in 0..24_576u64 { mix.push(((i * 3 + (i >> 6)) & 7).to_u8()) }
     mix.push_bytes(prng_bytes(0x1357_9bdf_2468_ace0, 24_576))
     for i in 0..24_576u64 { mix.push(if (i % 17) == 0 { 0x00 } else { 0xf7 }) }
@@ -3372,7 +3372,7 @@ test "16-bit slab matchers, rehash handoff, lazy deferral, and wide16 dispatch" 
     let _ = replay_tokens_min(d529.view_of(), 0, 512, slab.view_of()[65_856..66_112], 3)
     let seen512: [u32; 256] = [0; 256]
     for i in 0..512u64 { seen512[d529[i].to_u64()] += 1 }
-    for b in 0..256u64 { assert slab[65_536 + b] == seen512[b] }
+    for b in 0..seen512.len() { assert slab[65_536 + b] == seen512[b] }
     let _ = check_16_token(.Pairs8_16, 0x3333, 400, 128, 128, 80, 20, [(128, 48)], k6, mut slab, (148, 65_857, 1))
     let m1 = check_16_token(.Pairs8_16, 0x4444, 400, 128, 129, 73, 20, [(128, 0), (129, 56)], k6, mut slab, (149, 65_858, 1))
     assert slab[65_856] == m1[128].to_u32()
@@ -3390,7 +3390,7 @@ test "16-bit slab matchers, rehash handoff, lazy deferral, and wide16 dispatch" 
     while WINDOW + unit * 6 + 6 <= 65_536 {
         let (pos, w) = (WINDOW + unit * 6, unit & 255)
         let m6: [u8; 6] = [(unit >> 8).to_u8(), w.to_u8(), ((w * 29 + 17) & 255).to_u8(), ((w * 53 + 97) & 255).to_u8(), ((w * 97 + 41) & 255).to_u8(), ((w * 131 + 23) & 255).to_u8()]
-        for k in 0..6u64 { mix[pos + k] = m6[k] }
+        for k in 0..m6.len() { mix[pos + k] = m6[k] }
         unit += 1
     }
     for seg in 0..4u64 { for j in 0..4_096u64 { mix[65_536 + seg * 8_192 + j] = (((j % 13) * 19 + 65) & 255).to_u8() } }
