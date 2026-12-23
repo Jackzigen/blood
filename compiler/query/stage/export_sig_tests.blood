@@ -550,7 +550,7 @@ test "check rejects @ptr on a @repr(C) struct extern service parameter at declar
                     saw_decl = true
                 }
                 if fault.item.ends_with(".put") {
-                    assert diags[0].site is .Expr
+                    assert diags[0].site is .Expr { .. }
                     saw_call = true
                 }
             }
@@ -568,6 +568,9 @@ test "check rejects @ptr on a @repr(C) struct extern service parameter at declar
                 let f = decode_answer<blood.drive_core.Fault>(s.result.issues[0].fault)?
                 assert f.stage is .Check && f.why is .Rejected { diags } && diags.len() == 1
                     && diags[0].code is .ExternSignature && diags[0].site is .Decl { part: .Op { index: 0 } }
+                let msg = blood.diag.render_fault(f, .Compact)
+                assert msg.contains("C.copy parameter 2") && msg.contains("borrowed or `mut` flat `@repr(C)`")
+                    && msg.contains("Option<[T]>") && !msg.contains("unsupported effects")
             }
             // Moved slice is already rejected at Contract by sn_extern_binders.
             let moved_slice = export_check_with_ffi("$info_hdr\npriv shareable extern service C {\n    fn copy(to: u64, @ptr move from: [Info], count: u64) -> u64 = \"memcpy\";\n}", req)?
@@ -581,7 +584,7 @@ test "check rejects @ptr on a @repr(C) struct extern service parameter at declar
                 priv shareable extern service C {
                     fn copy_view(to: u64, from: Info, count: u64) -> u64 = "memcpy";
                     fn copy_mut(mut to: Info, from: Info, count: u64) -> u64 = "memcpy";
-                    fn copy_val(to: u64, move from: Info, count: u64) -> u64 = "memcpy";
+                    fn copy_val(to: u64, move from: Info, count: u64) -> u64 = "take_info";
                     fn copy_slice(@ptr mut to: [Info], @ptr from: [Info], count: u64) -> u64 = "memcpy";
                 }
                 fn put(to: u64, mut dst: Info, mut dsts: [Info], srcs: [Info]) needs { C } {
