@@ -231,14 +231,14 @@ priv fn dup_collect_in_ctx(
     mut seen: Set<str>,
 ) {
     match ctx {
-        DiagSpanContext.Text { path, source, default_ns, .. } => {
+        .Text { path, source, default_ns, .. } => {
             if source != "" && path != "" {
                 dup_collect_in_file(q, DupFile { path: path.clone(), source: source.clone(), default_ns: default_ns.clone() }, target_sym, cur_path, mut out, mut seen)
             }
         }
-        DiagSpanContext.Presented { path, source, .. } => {
+        .Presented { path, source, .. } => {
             if source != "" && path != "" {
-                dup_collect_in_file(q, DupFile { path: path.clone(), source: source.clone(), default_ns: "" }, target_sym, cur_path, mut out, mut seen)
+                dup_collect_in_file(q, DupFile { path: path.clone(), source: source.clone() }, target_sym, cur_path, mut out, mut seen)
             }
         }
         DiagSpanContext.Store { .. } => ()
@@ -316,7 +316,7 @@ priv fn dup_collect_in_file(
     let file_path = file.path
     let file_src = file.source
     if file_src == "" { return }
-    let .Some(surf) = parse_surface_for_path_scoped(file_path, file_src, file.default_ns) else { return }
+    let .Some(surf) = parse_surface_for_path(file_path, file_src, file.default_ns) else { return }
     let want = blood.ingest.vis_label(target_sym)
     let claimed_items = surface_derive_claimed_items(surf, file_path, want)
     let norm_file = dup_norm_path_key(q.flavor, file_path)

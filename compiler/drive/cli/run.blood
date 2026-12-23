@@ -871,7 +871,7 @@ priv fn run_build_script(
         build_resolved: true,
         force_scratch_artifacts: inv.frozen,
         disable_dev_image: true,
-        script_source: Option.Some(ScriptSourceOverride {
+        script_source: .Some(ScriptSourceOverride {
             staged_path: RUN_SCRIPT_STAGED_FILE,
             display_path: stage.display_path.clone(),
             default_ns: "script",

@@ -339,10 +339,10 @@ priv fn checkout_edit_with_disk(mut disk: blood.drive_core.Disk, root: str, mut 
         if prior is .Some(j) && now.files[i] == base.state.observed.files[j] { continue }
         if i >= delta.ops.len() { return .None }
         // An omitted file is re-read and checked against its captured digest, added or not.
-        let op = if omitted.contains(i) {
+        let op: blood.ingest.DeltaOp = if omitted.contains(i) {
             let .Upsert { unit } = delta.ops[i] else { return .None }
             let text = qv2_reread_omitted_file(mut disk, root, unit.path, now.files[i], mut prof) ?? return .None
-            blood.ingest.DeltaOp.Upsert { unit: blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text, default_ns: unit.default_ns.clone() } }
+            .Upsert { unit: blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text, default_ns: unit.default_ns.clone() } }
         } else { delta.ops[i].clone() }
         if op is .Upsert { unit } {
             if prior is .None { let _ = added.insert(unit.path.clone()) }

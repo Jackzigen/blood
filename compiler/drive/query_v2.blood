@@ -394,12 +394,12 @@ priv fn qv2_item_head_keyword(kind: blood.Tok) -> bool {
 /// `std` batch/src path. Uses Blood's real parser and lexer; a unit that cannot be read cleanly
 /// fails closed when it inherits the implicit `std` namespace.
 priv fn qv2_unit_declares_std(unit: blood.ingest.SourceUnit, mut scratch: blood.ParseScratch) -> bool {
-    let implicit_std = if unit.default_ns != "" { qv2_path_has_std_seg_ci(unit.default_ns) } else { unit.batch == "std" || blood.resolve.is_std_path(unit.path) }
+    let implicit_std = qv2_path_has_std_seg_ci(blood.resolve.unit_default_ns(unit.path, unit.batch, unit.default_ns))
     if !implicit_std && !qv2_contains_std_ascii_ci(unit.text) { return false }
     let parsed: Option<blood.Surface> = try {
-        Option<blood.Surface>.Some { value: if unit.default_ns != "" { blood.parse_scoped_with_scratch(unit.text, unit.default_ns, mut scratch)? } else { blood.resolve.parse_for_unit_with_scratch(unit.path, unit.batch, unit.text, mut scratch)? } }
+        .Some(blood.resolve.parse_for_unit_with_scratch(unit.path, unit.batch, unit.text, mut scratch, unit.default_ns)?)
     } catch {
-        blood.Rejected { .. } => Option<blood.Surface>.None
+        blood.Rejected { .. } => .None
     }
     if parsed is Option.Some(tree) {
         let hit = qv2_path_has_std_seg_ci(tree.ns)

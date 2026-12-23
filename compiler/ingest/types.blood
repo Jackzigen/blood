@@ -199,7 +199,7 @@ pub enum ProbeHit {
 /// `namespace` header); persisted checkout indexes and content digests do not encode it, so
 /// incremental checkout reuse opts out whenever any unit sets `default_ns != ""`.
 @derive(bind.Pack)
-pub struct SourceUnit { path: str, batch: str, text: str, default_ns: str = "" }
+pub struct SourceUnit { path: str, batch: str, text: str, pub default_ns: str = "" }
 
 /// One structured edit operation applied to `NameIndex` in order:
 /// `RemoveKey -> RemoveFile -> Upsert`.

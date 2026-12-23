@@ -347,108 +347,112 @@ priv struct Qv2RunOpts {
     force_scratch_artifacts: bool = false
     disable_dev_image: bool = false
     emit_retention: EmitSessionRetention = .Release
-    script_source: Option<ScriptSourceOverride> = .None
+    priv script_source: Option<ScriptSourceOverride> = .None
 }
 
-priv fn qv2_remap_script_path(path: str, s: ScriptSourceOverride) -> str {
+priv fn ScriptSourceOverride.remap_path(s: ScriptSourceOverride, path: str) -> str {
     if path == s.staged_path { s.display_path.clone() } else { path.clone() }
 }
 
-priv fn qv2_apply_script_source(mut capture: QueryCapture, ov: Option<ScriptSourceOverride>) {
-    let .Some(s) = ov else { return }
+priv fn ScriptSourceOverride.apply_default_ns(s: ScriptSourceOverride, mut capture: QueryCapture) {
     if s.default_ns == "" { return }
-    for i in 0..capture.delta.ops.len() {
-        if capture.delta.ops[i] is .Upsert { unit } && unit.path == s.staged_path {
-            capture.delta.ops[i] = .Upsert {
-                unit: blood.ingest.SourceUnit {
-                    path: unit.path.clone(),
-                    batch: unit.batch.clone(),
-                    text: unit.text.clone(),
-                    default_ns: s.default_ns.clone(),
-                },
+    for i in 0u64..capture.delta.ops.len() {
+        let matched = capture.delta.ops[i] is .Upsert { unit } && unit.path == s.staged_path
+        if !matched { continue }
+        let taken = std.mem.replace<blood.ingest.DeltaOp>(mut capture.delta.ops[i], .RemoveFile { path: "" })
+        match move taken {
+            .Upsert { unit } => {
+                let updated = move unit
+                updated.default_ns = s.default_ns.clone()
+                capture.delta.ops[i] = .Upsert { unit: move updated }
             }
+            _ => ()
         }
     }
 }
 
-priv fn qv2_remap_script_diag(d: blood.Diag, s: ScriptSourceOverride) -> blood.Diag {
+priv fn ScriptSourceOverride.remap_diag(s: ScriptSourceOverride, d: blood.Diag) -> blood.Diag {
     let .Some(ds) = blood.declaration_sites(d) else { return d.clone() }
-    let first = qv2_remap_script_path(ds.first, s)
-    let second = qv2_remap_script_path(ds.second, s)
+    let first = s.remap_path(ds.first)
+    let second = s.remap_path(ds.second)
     if first == ds.first && second == ds.second { return d.clone() }
     blood.DeclarationSites { label: ds.label, first, second }.diagnostic(d.site)
 }
 
-priv fn qv2_remap_script_capture(capture: QueryCapture, s: ScriptSourceOverride) -> QueryCapture {
-    let ops: Vec<blood.ingest.DeltaOp> = Vec.with_capacity(capture.delta.ops.len())
-    for op in capture.delta.ops {
-        if op is .Upsert { unit } && unit.path == s.staged_path {
-            ops.push(.Upsert {
-                unit: blood.ingest.SourceUnit {
-                    path: s.display_path.clone(),
-                    batch: unit.batch.clone(),
-                    text: unit.text.clone(),
-                    default_ns: unit.default_ns.clone(),
-                },
-            })
-        } else {
-            ops.push(op.clone())
+priv fn ScriptSourceOverride.remap_capture(s: ScriptSourceOverride, mut capture: QueryCapture) {
+    for i in 0u64..capture.delta.ops.len() {
+        let matched = capture.delta.ops[i] is .Upsert { unit } && unit.path == s.staged_path
+        if !matched { continue }
+        let taken = std.mem.replace<blood.ingest.DeltaOp>(mut capture.delta.ops[i], .RemoveFile { path: "" })
+        match move taken {
+            .Upsert { unit } => {
+                let updated = move unit
+                updated.path = s.display_path.clone()
+                capture.delta.ops[i] = .Upsert { unit: move updated }
+            }
+            _ => ()
         }
-    }
-    QueryCapture {
-        delta: blood.ingest.IngestDelta { ops, pkgs: capture.delta.pkgs.clone() },
-        faults: capture.faults.clone(),
-        digests: capture.digests.clone(),
-        omitted: capture.omitted.clone(),
     }
 }
 
-priv fn qv2_refusal_for(
+/// Rewrite staged `.Store` context paths in place without cloning `StoreSpanContext` payloads.
+/// `query_issue_contexts` produces only `.Store` entries.
+priv fn ScriptSourceOverride.remap_contexts(s: ScriptSourceOverride, mut contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>) {
+    if s.staged_path == s.display_path { return }
+    let vals: [blood.diag.DiagSpanContext] = contexts.values_view_mut()
+    for i in 0u64..vals.len() {
+        let matched = vals[i] is .Store { ctx, .. } && ctx.path == s.staged_path
+        if !matched { continue }
+        let taken = std.mem.replace<blood.diag.DiagSpanContext>(mut vals[i], .Text { path: "", source: "" })
+        match move taken {
+            .Store { ctx, hint } => {
+                let updated = move ctx
+                updated.path = s.display_path.clone()
+                vals[i] = .Store { ctx: move updated, hint }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn ScriptSourceOverride.refusal(
+    s: ScriptSourceOverride,
     fault: ImportFault,
     pin: blood_core.PublishFence,
-    capture: QueryCapture,
+    mut capture: QueryCapture,
     request: blood.query.QueryRequest,
     fmt: blood.diag.RenderFormat,
     errors: blood.diag.ErrorLimit,
-    ov: Option<ScriptSourceOverride>,
 ) -> blood.diag.Rendered {
-    if ov is .Some(s) && s.staged_path != s.display_path && fault is ImportFault.Rejected(rows) {
+    if s.staged_path != s.display_path && fault is .Rejected(rows) {
         let out: Vec<blood.ingest.LocatedFault> = Vec.with_capacity(rows.len())
         for lf in rows {
-            let diags: Vec<blood.Diag> = [qv2_remap_script_diag(d, s) for d in lf.diags]
+            let diags: Vec<blood.Diag> = [s.remap_diag(d) for d in lf.diags]
             out.push(blood.ingest.LocatedFault {
-                path: qv2_remap_script_path(lf.path, s),
+                path: s.remap_path(lf.path),
                 span: lf.span,
                 diags,
                 whole_file: lf.whole_file,
             })
         }
-        let mapped_capture = qv2_remap_script_capture(capture, s)
-        return qv2_refusal(.Rejected(out), pin, mapped_capture, request, fmt, errors)
+        s.remap_capture(mut capture)
+        return qv2_refusal(.Rejected(out), pin, capture, request, fmt, errors)
     }
     qv2_refusal(fault, pin, capture, request, fmt, errors)
 }
 
-priv fn qv2_remap_script_contexts(mut contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>, ov: Option<ScriptSourceOverride>) {
-    let .Some(s) = ov else { return }
-    if s.staged_path == s.display_path { return }
-    let ids: Vec<blood_core.DefId> = [k for k in contexts.keys_view()]
-    for id in ids {
-        let .Some(ctx) = contexts.get_cloned(id) else { continue }
-        match move ctx {
-            blood.diag.DiagSpanContext.Store { ctx: sctx, hint } if sctx.path == s.staged_path => {
-                let updated = move sctx
-                updated.path = s.display_path.clone()
-                contexts.insert(id, blood.diag.DiagSpanContext.Store { ctx: move updated, hint })
-            }
-            blood.diag.DiagSpanContext.Text { path, source, hint, suggestions, default_ns } if path == s.staged_path => {
-                contexts.insert(id, blood.diag.DiagSpanContext.Text { path: s.display_path.clone(), source, hint, suggestions, default_ns })
-            }
-            blood.diag.DiagSpanContext.Presented { path, source, presented } if path == s.staged_path => {
-                contexts.insert(id, blood.diag.DiagSpanContext.Presented { path: s.display_path.clone(), source, presented })
-            }
-            _ => ()
-        }
+priv fn qv2_refusal_for(
+    fault: ImportFault,
+    pin: blood_core.PublishFence,
+    mut capture: QueryCapture,
+    request: blood.query.QueryRequest,
+    fmt: blood.diag.RenderFormat,
+    errors: blood.diag.ErrorLimit,
+    ov: Option<ScriptSourceOverride>,
+) -> blood.diag.Rendered {
+    match ov {
+        .Some(s) => s.refusal(fault, pin, mut capture, request, fmt, errors)
+        .None => qv2_refusal(fault, pin, capture, request, fmt, errors)
     }
 }
 
@@ -670,7 +674,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
             }
         }
     }
-    let can_borrow = !script_default_ns && !has_private_build && has_workspace_seal && seal_matches_build
+    let can_borrow = !has_private_build && has_workspace_seal && seal_matches_build
     let private_build = build && !can_borrow && !inv.frozen
     if (image || private_build) && !inv.frozen && request.mode is .Incremental {
         request.index = .Selection
@@ -776,7 +780,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
     let discover_ns = blood.drive_core.advance_span(mut prof, mut phase, .Read)
     if lib.paths.len() != 0 { request.upstream = .Some(lib.key) }
     let capture = query_v2_capture_profiled(mut disk, root, program, mut stats, read_stats, mut prof)
-    qv2_apply_script_source(mut capture, opts.script_source)
+    if opts.script_source is .Some(s) { s.apply_default_ns(mut capture) }
     let read_ns = blood.drive_core.advance_span(mut prof, mut phase, .OpenStore)
     // A cold K2 store is created under the driver's own database directory, which this verb
     // owns because the shadow path never opens the legacy store.
@@ -795,7 +799,8 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
     qv2_pkg_parameters(program.names, capture.delta.pkgs, lib.packages, mut request)
     if capture.faults.len() > 0 {
         blood.drive_core.advance_span(mut prof, mut phase, .Render)
-        let out = qv2_refusal_for(.Rejected(capture.faults.clone()), owner.owner(), capture, request, fmt, inv.errors, opts.script_source)
+        let faults = std.mem.replace<Vec<blood.ingest.LocatedFault>>(mut capture.faults, [])
+        let out = qv2_refusal_for(.Rejected(move faults), owner.owner(), mut capture, request, fmt, inv.errors, opts.script_source)
         qv2_put_resident_session(mut resident, move owner)
         return out
     }
@@ -853,10 +858,11 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
     if patch is .None && capture.omitted.len() != 0 {
         fallback_ns = blood.drive_core.advance_span(mut prof, mut phase, .Read)
         capture = query_v2_capture_profiled(mut disk, root, program, mut stats, false, mut prof)
-        qv2_apply_script_source(mut capture, opts.script_source)
+        if opts.script_source is .Some(s) { s.apply_default_ns(mut capture) }
         if capture.faults.len() != 0 {
             blood.drive_core.advance_span(mut prof, mut phase, .Render)
-            let out = qv2_refusal_for(.Rejected(capture.faults.clone()), owner.owner(), capture, request, fmt, inv.errors, opts.script_source)
+            let faults = std.mem.replace<Vec<blood.ingest.LocatedFault>>(mut capture.faults, [])
+            let out = qv2_refusal_for(.Rejected(move faults), owner.owner(), mut capture, request, fmt, inv.errors, opts.script_source)
             qv2_put_resident_session(mut resident, move owner)
             return out
         }
@@ -891,7 +897,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
         catch { fault => {
             qv2_sub_end(mut prof, blood.drive_core.ProfileStage.FallbackFullStage, full_t0)
             blood.drive_core.advance_span(mut prof, mut phase, .Render)
-            let out = qv2_refusal_for(fault, owner.owner(), capture, request, fmt, inv.errors, opts.script_source)
+            let out = qv2_refusal_for(fault, owner.owner(), mut capture, request, fmt, inv.errors, opts.script_source)
             if !(fault is .Query(_)) {
                 qv2_put_resident_session(mut resident, move owner)
             }
@@ -1455,7 +1461,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
             let loaded: Option<()> = try lib.load(mut disk, std_cache)
             if loaded is .Some(_) {
                 let fresh = query_v2_capture_profiled(mut disk, root, program, mut stats, false, mut prof)
-                qv2_apply_script_source(mut fresh, opts.script_source)
+                if opts.script_source is .Some(s) { s.apply_default_ns(mut fresh) }
                 if fresh.faults.len() == 0 && fresh.digests == capture.digests {
                     restore_sites(mut sites, lib, fresh.delta, rule, workers, program.names)
                 }
@@ -1463,7 +1469,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
         }
     }
     let contexts = query_issue_contexts(mut cs, sites)
-    qv2_remap_script_contexts(mut contexts, opts.script_source)
+    if opts.script_source is .Some(s) { s.remap_contexts(mut contexts) }
     if fmt is .Json {
         let out = qv2_json_render(mut cs, records, request, contexts, [], .None, !inv.frozen, move evidence_members)
         qv2_return_query_session(move cs_guard, mut resident, move cs)
