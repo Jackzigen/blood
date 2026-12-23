@@ -51,23 +51,21 @@ priv fn token_is_word_byte_ct(c: u8) -> bool {
 /// Emit inline integer/byte equality matching `text` at `src[at..at+text.len]`, with zero `str` literals.
 /// Caller guarantees `text.len > 8` and `at + text.len <= src.len`.
 priv fn token_match_bytes(mut b: std.meta.Builder, src: std.meta.Expr, at: std.meta.Expr, text: str) -> std.meta.Expr {
-    let n = text.len
-    let cond = quote { true }
-    let has = false
-    let off = 0u64
+    let n = text.len()
+    let w0 = std.meta.u64_lit(mut b, token_pack_u64(text, 0))
+    let cond = quote { std.bytes.load_u64_le($src, $at) == $w0 }
+    let off: u64 = 8
     while off + 8 <= n {
         let o = std.meta.u64_lit(mut b, off)
         let w = std.meta.u64_lit(mut b, token_pack_u64(text, off))
-        let step = if off == 0 { quote { std.bytes.load_u64_le($src, $at) == $w } } else { quote { std.bytes.load_u64_le($src, $at + $o) == $w } }
-        cond = if has { token_and(mut b, cond, step) } else { has = true; step }
-        off = off + 8
+        cond = token_and(mut b, cond, quote { std.bytes.load_u64_le($src, $at + $o) == $w })
+        off += 8
     }
     while off < n {
         let o = std.meta.u64_lit(mut b, off)
         let bv = token_u8_lit(mut b, text.byte(off))
-        let step = if off == 0 { quote { $src[$at] == $bv } } else { quote { $src[$at + $o] == $bv } }
-        cond = if has { token_and(mut b, cond, step) } else { has = true; step }
-        off = off + 1
+        cond = token_and(mut b, cond, quote { $src[$at + $o] == $bv })
+        off += 1
     }
     cond
 }
