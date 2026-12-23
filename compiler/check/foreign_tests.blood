@@ -3578,7 +3578,7 @@ test "@ptr refuses a @repr(C) struct directly (view, mut, move, Option) and acce
     absent.absent(0, 2)
     let absent_ok = try { let _ = check_foreign_service_sig_c_abi(absent, "repro.blood", "repro.C", .Some(.User))?; false } catch {
         blood.Rejected { diags } => diags.len() == 1 && diags[0].code is .ExternSignature
-            && diags[0].site == blood.Site.Decl { part: .Op { index: 0 } }
+            && diags[0].site == .Decl { part: .Op { index: 0 } }
             && diags[0].args.len() == 1 && diags[0].args[0] is .Word { text } && text.contains("Option<[T]>")
     }
     assert absent_ok

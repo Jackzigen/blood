@@ -217,11 +217,11 @@ priv fn flat_ty_node_can_cross(types: blood.Types, ty: blood.TyId) -> bool {
 }
 
 priv fn flat_class_at_seen(env: blood.Sigs, row: u32, types: blood.Types, ty: blood.TyId, depth: u32, flow: ForeignFlow, mut seen: ForeignWalk) -> FlatClass {
-    if !flat_ty_node_can_cross(types, ty) { return FlatClass.BloodOnly }
+    if !flat_ty_node_can_cross(types, ty) { return .BloodOnly }
     match types.nodes[blood.Ordinal.index(ty)] {
         blood.TyNode.Int { .. } | blood.TyNode.Float { .. } => FlatClass.BitExact
         blood.TyNode.Bool => FlatClass.Flat
-        blood.TyNode.Array { len, elem } => match foreign_deeper(depth) { .Some(value) if len != 0 => flat_class_at_seen(env, row, types, elem, value, flow, mut seen), _ => FlatClass.BloodOnly }
+        .Array { elem, .. } => match foreign_deeper(depth) { .Some(value) => flat_class_at_seen(env, row, types, elem, value, flow, mut seen), _ => .BloodOnly }
         blood.TyNode.Simd { lane, width } => {
             // Wider vectors have target-dependent C alignment, while Blood caps it at 16 bytes.
             if foreign_deeper(depth) is .None || blood.Ordinal.index(lane) >= types.nodes.len() { return FlatClass.BloodOnly }
