@@ -96,7 +96,7 @@ fn fill_temp(move fd: std.os.Fd, tmp: str, path: str, bytes: [u8], mut cuts: Cut
         std.sys.Fs.close(move fd)?
         std.sys.Fs.rename(tmp, path)?
     } catch {
-        std.sys.IoError { kind, path: ep } => fail std.sys.IoError.with_path(std.sys.io(kind, ep), path)
+        std.sys.IoError { kind, path: ep } => fail std.sys.io(kind, ep).with_path(path)
         _ => ?
     }
 }

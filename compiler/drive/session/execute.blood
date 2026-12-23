@@ -312,8 +312,8 @@ priv fn qv2_seal_has_test_units(cache_root: str, seal: blood.query.QueryIndex) -
 priv fn qv2_run_open_err(err: AdmitOpenError, store_dir: str, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered {
     match err {
         .MissingHead => qv2_host_refused(HostRefusal { text: FROZEN_MISSING_HEAD_MESSAGE }, fmt, 1u8)
-        .OpenFailed { message } => qv2_host_refused(HostRefusal { text: "the store at $store_dir cannot be opened: $message" }, fmt, 2u8)
-        .WrongBranch => qv2_host_refused(HostRefusal { text: "this store belongs to another branch" }, fmt, 2u8)
+        .OpenFailed { message } => qv2_host_refused(HostRefusal { text: "the store at $store_dir cannot be opened: $message" }, fmt, 2)
+        .WrongBranch => qv2_host_refused(HostRefusal { text: "this store belongs to another branch" }, fmt, 2)
     }
 }
 
@@ -863,13 +863,13 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
                 need_commit = true
                 let .Some(staged_digest) = checkout_content_digest(lib.key, capture.delta, capture.digests, program) else {
                     blood.drive_core.advance_span(mut prof, mut phase, .Render)
-                    return qv2_host_refused(HostRefusal { text: "could not compute staged checkout digest" }, fmt, 2u8)
+                    return qv2_host_refused(HostRefusal { text: "could not compute staged checkout digest" }, fmt, 2)
                 }
                 let seal_backing: Option<blood_core.ContentDigest> = if policy.is_incremental() { request.upstream } else { .None }
                 let (pub_err, cns) = admit_commit_staged_checkout(scap, db, mut owner, pin, staged_digest, seal_backing, request.sync, mut prof, mut phase)
                 if pub_err is .Some(why) {
                     blood.drive_core.advance_span(mut prof, mut phase, .Render)
-                    return qv2_host_refused(HostRefusal { text: why }, fmt, 2u8)
+                    return qv2_host_refused(HostRefusal { text: why }, fmt, 2)
                 }
                 commit_ns = cns
             }

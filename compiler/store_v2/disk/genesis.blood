@@ -243,7 +243,7 @@ pub fn initialize_atomic(dir: str, writer: u64, branch: str, mut cuts: Cuts) nee
     let lock = open_regular_rw_create(lock_path)?
     defer std.sys.close_quiet(move lock)
     try { std.sys.Fs.lock(lock, .Exclusive)? } catch {
-        std.sys.IoError { kind, path: ep } => fail std.sys.IoError.with_path(std.sys.io(kind, ep), lock_path)
+        err => fail err.with_path(lock_path)
     }
     let moved: bool = try {
         let st = std.sys.Fs.lstat(root)?

@@ -30,7 +30,7 @@ fn admit_has_head(store_dir: str) -> Result<bool, AdmitOpenError> needs { std.sy
         .Ok(std.sys.Fs.exists("$store_dir/HEAD")?)
     } catch {
         std.sys.IoError { kind, path } => {
-            if kind is .NotFound || kind is .NotDir {
+            if kind is .NotFound | .NotDir {
                 .Ok(false)
             } else {
                 .Err(.OpenFailed { message: blood.drive_core.io_error_text(std.sys.io(kind, path), "$store_dir/HEAD") })
@@ -136,7 +136,7 @@ fn admit_open_store(
             }
         }
         if disk.is_system() {
-            try { std.sys.Fs.make_dir_all(dir)? } catch {
+            try { blood.drive_core.fs_make_dir_all_checked(dir)? } catch {
                 err => return .Err(.OpenFailed { message: blood.drive_core.io_error_text(err, dir) })
             }
         } else {
