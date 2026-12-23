@@ -67,8 +67,11 @@ priv fn Parser.skip_comment(mut p: Parser) {
         if end > start && p.src.byte(end - 1) == '\r' { end -= 1 }
         let i = end
         while i > start && p.src.byte(i - 1) == '\\' { i -= 1 }
-        if (end - i) % 2 == 0 { return }
         p.at += 1
+        if (end - i) % 2 == 0 {
+            mark_end(mut p, end)
+            return
+        }
         mark_end(mut p, end - 1)
     }
 }

@@ -180,6 +180,15 @@ test "an odd backslash run continues a comment across LF or CRLF" {
     ])?
 }
 
+test "EOF points to the comment terminator or the following blank line" {
+    // bjq appends one space per byte before the error: none for column 1, eight for column 9.
+    assert r2_fault("1 + #\\\nabc\n\n", "null").path == " at <top-level>, line 3:\n"
+    assert r2_fault("1 + #\\\nabc\r\n\n", "null").path == " at <top-level>, line 3:\n"
+    assert r2_fault("1 + #abc\n\n", "null").path == " at <top-level>, line 2:\n"
+    assert r2_fault("1 + #abc\n", "null").path == " at <top-level>, line 1:\n1 + #abc        "
+    assert r2_fault("1 + #abc\r\n", "null").path == " at <top-level>, line 1:\n1 + #abc\r        "
+}
+
 priv const STRICT: [(str, str); 23] = [
     ("reduce range(93) as $$_ (nan; [{foo:.}]) | [. < ., . <= ., . > ., . >= ., . == ., . != .]", "[true,true,false,false,true,false]"),
     ("nan | [. == ., . != .]", "[false,true]"),
