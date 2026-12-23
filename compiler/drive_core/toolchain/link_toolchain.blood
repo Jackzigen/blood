@@ -296,22 +296,35 @@ priv fn elf_compiler_path_set() -> bool needs { std.os.Libc } {
     provide { std.sys.SystemEnv } { std.sys.Env.snapshot().get_bytes("COMPILER_PATH") } is Option.Some(_)
 }
 
-/// Whether `ld_flags` carries a Clang program-search prefix (`-B` / `--prefix`, excluding
-/// standard ELF linker switches like `-Bstatic` and `-Bsymbolic*`) or a response file (`@file`).
-priv fn elf_ld_flags_has_search_or_rsp(ld_flags: Vec<str>) -> bool {
+/// Scan `ld_flags` for `(has_search, has_rsp)`: Clang program-search prefixes (`-B` / `--prefix`,
+/// excluding standard ELF linker switches like `-Bstatic` and `-Bsymbolic*`) and response files
+/// (`@file`, detected without opening or parsing the file).
+priv fn elf_ld_flags_scan_search(ld_flags: Vec<str>) -> (bool, bool) {
+    let has_search = false
+    let has_rsp = false
     for f in ld_flags {
-        if f.starts_with("@") { return true }
-        if f == "-B" || f == "--prefix" || f.starts_with("--prefix=") { return true }
-        if f.starts_with("-B") {
+        if f.starts_with("@") {
+            has_rsp = true
+        } else if f == "-B" || f == "--prefix" || f.starts_with("--prefix=") {
+            has_search = true
+        } else if f.starts_with("-B") {
             let rest = f[2u64..f.len()]
             if rest != "static" && rest != "dynamic" && rest != "symbolic" && !rest.starts_with("symbolic-")
                 && rest != "no-symbolic" && rest != "group" && rest != "shareable" && rest != "direct" && rest != "local"
             {
-                return true
+                has_search = true
             }
         }
+        if has_search && has_rsp { return (true, true) }
     }
-    false
+    (has_search, has_rsp)
+}
+
+/// Whether `ld_flags` carries a Clang program-search prefix (`-B` / `--prefix`, excluding
+/// standard ELF linker switches like `-Bstatic` and `-Bsymbolic*`) or a response file (`@file`).
+priv fn elf_ld_flags_has_search_or_rsp(ld_flags: Vec<str>) -> bool {
+    let (has_search, has_rsp) = elf_ld_flags_scan_search(ld_flags)
+    has_search || has_rsp
 }
 
 /// Whether `ld_flags` contains any explicit or candidate `--ld-path=` / `-fuse-ld=` token.
@@ -443,18 +456,41 @@ priv fn elf_downgrade_at_for_fuse_ld(lld: LinkLld, fuse_override: Option<LinkLld
     lld.clone()
 }
 
+/// [[resolve_elf_lld_for]], omitting keg-only directories when `skip_kegs` is set (so a response
+/// file `@file` with no visible `-fuse-ld=` downgrade cannot be overridden by a keg `--ld-path=`).
+priv fn elf_resolve_fallback_lld(
+    path_env: str,
+    std_dirs: Vec<str>,
+    keg23_dirs: Vec<str>,
+    keg_dirs: Vec<str>,
+    skip_kegs: bool,
+    style: PathStyle,
+) -> LinkLld needs { std.os.Libc } {
+    if skip_kegs {
+        resolve_elf_lld_for(path_env, std_dirs, [], [], style)
+    } else {
+        resolve_elf_lld_for(path_env, std_dirs, keg23_dirs, keg_dirs, style)
+    }
+}
+
 /// Resolve a non-Android ELF `ld.lld` for `cc_path` and `ld_flags`: returns [[LinkLld.Absent]] on
 /// a non-`lld` override, and honors a certain `-fuse-ld=` override selecting `lld` before any
 /// sibling or [[resolve_elf_lld_for]] fallback (including when `COMPILER_PATH` is set, `-B` /
 /// `--prefix` / `@file` is present, or no sibling exists). When `ld_flags` holds an open ambiguous
-/// `-fuse-ld=` candidate (such as after `-B` or `-L`), any pinned [[LinkLld.At]] result is still
-/// downgraded via [[elf_lld_for_fuse_ld_override]] so an automatic `--ld-path=` never defeats it,
-/// while leaving unpinned results and `Absent` intact. Otherwise skips sibling promotion when
-/// `COMPILER_PATH` is set (matching the compile side); when `ld_flags` carries `-B` / `--prefix`
-/// or `@file`, tries [[resolve_elf_lld_for]] first and, if `Absent`, unpins a compatible sibling
-/// (`-fuse-ld=lld` or `-fuse-ld=lld-<ver>`) so ThinLTO and search order both hold; otherwise a
-/// compatible sibling ([[elf_clang_sibling_lld_in_path_with]], skipping unproven plain `ld.lld`
-/// in `std_dirs`) wins before [[resolve_elf_lld_for]].
+/// `-fuse-ld=` candidate (such as after `-B`, `-L`, or beside `@file`), any pinned [[LinkLld.At]]
+/// result is downgraded via [[elf_lld_for_fuse_ld_override]] so an automatic `--ld-path=` never
+/// defeats it while LTO/CDylib flags stay intact. When `ld_flags` carries a response file `@file`
+/// with no visible `-fuse-ld=` downgrade, keg-only directories are skipped (without reading
+/// `@file`) so a hidden `-fuse-ld=` inside `@file` is never overridden by `--ld-path=`. Otherwise
+/// skips sibling promotion when `COMPILER_PATH` is set (matching the compile side); when `ld_flags`
+/// carries `-B` / `--prefix` or `@file`, tries fallback first and, if `Absent`, unpins a compatible
+/// sibling (`-fuse-ld=lld` or `-fuse-ld=lld-<ver>`) so ThinLTO and search order both hold;
+/// otherwise a compatible sibling ([[elf_clang_sibling_lld_in_path_with]], skipping unproven plain
+/// `ld.lld` in `std_dirs`) wins before [[resolve_elf_lld_for]].
+///
+/// Limitation: a stale sibling rejected by [[elf_clang_sibling_lld_in_path_with]] (for example
+/// `llvm-21/bin/ld.lld -> ld.lld-18`) is not excluded from subsequent [[resolve_elf_lld_for]]
+/// discovery when its directory also appears in `PATH`, `std_dirs`, or keg directories.
 priv fn resolve_elf_lld_for_cc_flags_with(
     cc_path: str,
     ld_flags: Vec<str>,
@@ -483,12 +519,14 @@ priv fn resolve_elf_lld_for_cc_flags_with(
             Option.None => ()
         }
     }
+    let (has_search, has_rsp) = elf_ld_flags_scan_search(ld_flags)
+    let has_search_or_rsp = has_search || has_rsp
+    let skip_kegs = has_rsp && (fuse_override is Option.None)
     if compiler_path_set {
-        return elf_downgrade_at_for_fuse_ld(resolve_elf_lld_for(path_env, std_dirs, keg23_dirs, keg_dirs, style), fuse_override)
+        return elf_downgrade_at_for_fuse_ld(elf_resolve_fallback_lld(path_env, std_dirs, keg23_dirs, keg_dirs, skip_kegs, style), fuse_override)
     }
-    let has_search_or_rsp = elf_ld_flags_has_search_or_rsp(ld_flags)
     if has_search_or_rsp {
-        let fallback = resolve_elf_lld_for(path_env, std_dirs, keg23_dirs, keg_dirs, style)
+        let fallback = elf_resolve_fallback_lld(path_env, std_dirs, keg23_dirs, keg_dirs, skip_kegs, style)
         if !(fallback is LinkLld.Absent) {
             return elf_downgrade_at_for_fuse_ld(fallback, fuse_override)
         }
@@ -559,11 +597,13 @@ pub fn link_elf_lld_for_with_raw(target: Target, raw_cc: str, resolved_cc: str) 
 
 /// [[link_elf_lld_for_with_raw]] honoring link-time `ld_flags` on non-Android ELF targets: returns
 /// [[LinkLld.Absent]] on a non-`lld` override, honors a certain `-fuse-ld=` override for `lld`
-/// before sibling or [[link_elf_lld]] fallback (and downgrades any pinned `LinkLld.At` on an open
-/// ambiguous `-fuse-ld=` candidate) so an automatic `--ld-path=` never overrides it, and tries
-/// [[link_elf_lld]] first when `ld_flags` sets `-B` / `--prefix` or `@file` (unpinning an
-/// otherwise-only sibling to `-fuse-ld=lld` or `-fuse-ld=lld-<ver>` so ThinLTO stays paired while
-/// preserving search order).
+/// before sibling or [[link_elf_lld]] fallback, skips keg-only fallback when `ld_flags` carries a
+/// response file `@file` with no visible `-fuse-ld=` downgrade (without reading `@file`), and
+/// downgrades any pinned `LinkLld.At` on an open ambiguous `-fuse-ld=` candidate (including beside
+/// `@file`, keeping LTO/CDylib flags intact) so an automatic `--ld-path=` never overrides a visible
+/// or hidden `-fuse-ld=`. Tries fallback first when `ld_flags` sets `-B` / `--prefix` or `@file`
+/// (unpinning an otherwise-only sibling to `-fuse-ld=lld` or `-fuse-ld=lld-<ver>` so ThinLTO stays
+/// paired while preserving search order).
 pub fn link_elf_lld_for_flags_with_raw(target: Target, raw_cc: str, resolved_cc: str, ld_flags: Vec<str>) -> LinkLld needs { std.os.Libc } {
     if target.is_android() {
         return link_elf_lld_for_android_checked(raw_cc, resolved_cc)

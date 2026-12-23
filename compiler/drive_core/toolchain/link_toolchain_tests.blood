@@ -1669,6 +1669,43 @@ test "drive test_runner: blank --sysroot flags cannot override an injected Andro
     for a in host_ws_sysroot_argv { assert !a.starts_with("--sysroot=") }
 }
 
+/// First index of `needle` in `argv`, or `Option.None`.
+priv fn ltt_first_arg_index(argv: Vec<str>, needle: str) -> Option<u64> {
+    for i in 0..argv.len() {
+        if argv[i] == needle { return Option.Some(i) }
+    }
+    Option.None
+}
+
+/// Last index of `needle` in `argv`, or `Option.None`.
+priv fn ltt_last_arg_index(argv: Vec<str>, needle: str) -> Option<u64> {
+    let found: Option<u64> = Option.None
+    for i in 0..argv.len() {
+        if argv[i] == needle { found = Option.Some(i) }
+    }
+    found
+}
+
+/// Assert `earlier` appears in `argv` strictly before the last occurrence of `later`, and no
+/// element of `argv` starts with `forbidden_prefix` when non-empty.
+priv fn ltt_assert_flag_before(argv: Vec<str>, earlier: str, later: str, forbidden_prefix: str) {
+    if forbidden_prefix != "" {
+        for a in argv { assert !a.starts_with(forbidden_prefix) }
+    }
+    let Option.Some(first) = ltt_first_arg_index(argv, earlier) else { assert false; return }
+    let Option.Some(last) = ltt_last_arg_index(argv, later) else { assert false; return }
+    assert first < last
+}
+
+/// Assert `argv` contains `token` and no `--ld-path=` or `-fuse-ld=` appears ahead of its first
+/// occurrence.
+priv fn ltt_assert_no_linker_flag_before(argv: Vec<str>, token: str) {
+    let Option.Some(at) = ltt_first_arg_index(argv, token) else { assert false; return }
+    for i in 0..at {
+        assert !argv[i].starts_with("--ld-path=") && !argv[i].starts_with("-fuse-ld=")
+    }
+}
+
 /// Issue #543: a non-Android ELF build with a selected Clang (e.g. NDK r29 clang-21 via
 /// `BLOOD_CC` or first on `PATH`) prefers its compatible sibling `ld.lld` before an unrelated
 /// system `ld.lld-N`, while preserving the `ld.lld` leaf for `argv[0]` dispatch, canonical cache
@@ -1967,10 +2004,89 @@ test "drive test_runner: non-Android ELF resolves compatible sibling ld.lld befo
         let keg_fuse_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: ["-B/custom", "-fuse-ld=lld-22"] }, "r.rsp", "r.tmp", keg_fuse_lld, LinkKnobs { lto: LtoMode.Thin })
         for a in keg_fuse_argv { assert !a.starts_with("--ld-path=") }
         assert keg_fuse_argv.contains("-fuse-ld=lld-22")
-        let cp_fuse_lld = resolve_elf_lld_for_cc_flags_with(ndk_cc, ["-fuse-ld=lld-22"], "", "", true, [], [], [keg23_d.clone()], [keg_d], style)
+        let cp_fuse_lld = resolve_elf_lld_for_cc_flags_with(ndk_cc, ["-fuse-ld=lld-22"], "", "", true, [], [], [keg23_d.clone()], [keg_d.clone()], style)
         let cp_fuse_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: ["-fuse-ld=lld-22"] }, "r.rsp", "r.tmp", cp_fuse_lld, LinkKnobs { lto: LtoMode.Thin })
-        for a in cp_fuse_argv { assert !a.starts_with("--ld-path=") }
-        assert cp_fuse_argv.contains("-fuse-ld=lld-22")
+        ltt_assert_flag_before(keg_fuse_argv, "-fuse-ld=lld", "-fuse-ld=lld-22", "--ld-path=")
+        ltt_assert_flag_before(cp_fuse_argv, "-fuse-ld=lld-22", "-fuse-ld=lld-22", "--ld-path=")
+        let keg_lld_path = path_join_sep(keg_d, "ld.lld$ext")
+        let ldp_keg_lld = resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["--ld-path=/custom/ld.lld"], "", "", false, [], [], [], [keg_d.clone()], style)
+        let ldp_keg_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: ["--ld-path=/custom/ld.lld"] }, "r.rsp", "r.tmp", ldp_keg_lld, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(ldp_keg_argv, "--ld-path=$keg_lld_path", "--ld-path=/custom/ld.lld", "")
+        // Response file alone (`@args.rsp`) with no visible `-fuse-ld=` never injects `--ld-path=`
+        // across `COMPILER_PATH`, `PATH`, `std_dirs`, keg-only, or sibling routes, and never reads
+        // or parses the response file's contents.
+        let rsp_fuse_path = path_join_sep(dir, "fuse.rsp")
+        let rsp_bfd_path = path_join_sep(dir, "bfd.rsp")
+        let rsp_bad_path = path_join_sep(dir, "bad.rsp")
+        let rsp_missing_path = path_join_sep(dir, "missing.rsp")
+        write_rsp(rsp_fuse_path, "-fuse-ld=lld-22\n")?
+        write_rsp(rsp_bfd_path, "-fuse-ld=bfd\n")?
+        write_rsp(rsp_bad_path, "-fuse-ld=\"unterminated")?
+        let rsp_tok = "@$rsp_fuse_path"
+        let rsp_missing = "@$rsp_missing_path"
+        assert elf_ld_flags_scan_search([rsp_tok.clone()]) == (false, true)
+        assert elf_ld_flags_scan_search(["-L", rsp_tok.clone()]) == (false, true)
+        assert elf_ld_flags_scan_search(["-B/custom", rsp_tok.clone()]) == (true, true)
+        assert elf_ld_flags_scan_search(["-Xlinker", "--as-needed", "-B/custom", "-Wl,@linker.rsp"]) == (true, false)
+        // Non-response-file `-Xlinker` still permits keg fallback.
+        assert resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["-Xlinker", "--as-needed"], "", "", false, [], [], [], [keg_d.clone()], style) == LinkLld.At { path: keg_lld_path }
+        // Keg-only + no sibling (and missing / arbitrary rsp contents): `Absent`, no linker switch emitted.
+        for tok in [rsp_tok.clone(), "@$rsp_bfd_path", "@$rsp_bad_path", rsp_missing.clone()] {
+            let r_keg = resolve_elf_lld_for_cc_flags_with(no_lld_cc, [tok.clone()], "", "", false, [], [], [keg23_d.clone()], [keg_d.clone()], style)
+            assert r_keg == LinkLld.Absent
+            let r_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: [tok.clone()] }, "r.rsp", "r.tmp", r_keg, LinkKnobs { lto: LtoMode.Thin })
+            ltt_assert_no_linker_flag_before(r_argv, tok)
+            for a in r_argv { assert !a.starts_with("--ld-path=") }
+        }
+        // `COMPILER_PATH` + keg-only: `Absent` (even with sibling `ndk_cc`); `COMPILER_PATH` + `PATH` `ld.lld-21` + `keg23_d`: `Versioned { 21 }` before `@rsp`.
+        let r_cp_keg = resolve_elf_lld_for_cc_flags_with(ndk_cc, [rsp_tok.clone()], "", "", true, [], [], [keg23_d.clone()], [keg_d.clone()], style)
+        assert r_cp_keg == LinkLld.Absent
+        let r_cp_keg_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: [rsp_tok.clone()] }, "r.rsp", "r.tmp", r_cp_keg, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_no_linker_flag_before(r_cp_keg_argv, rsp_tok)
+        for a in r_cp_keg_argv { assert !a.starts_with("--ld-path=") }
+        let r_cp_path = resolve_elf_lld_for_cc_flags_with(ndk_cc, [rsp_tok.clone()], std_d, "", true, [], [], [keg23_d.clone()], [keg_d.clone()], style)
+        assert r_cp_path == LinkLld.Versioned { ver: 21u64 }
+        let r_cp_path_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: [rsp_tok.clone()] }, "r.rsp", "r.tmp", r_cp_path, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(r_cp_path_argv, "-fuse-ld=lld-21", rsp_tok, "--ld-path=")
+        // `PATH` / `std_dirs` + `keg23_d`: skips keg so unpinned `Versioned { 21 }` / `Lld` is emitted before `@rsp`.
+        let r_path = resolve_elf_lld_for_cc_flags_with(no_lld_cc, [rsp_tok.clone()], std_d, "", false, [], [], [keg23_d.clone()], [keg_d.clone()], style)
+        assert r_path == LinkLld.Versioned { ver: 21u64 }
+        let r_path_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: [rsp_tok.clone()] }, "r.rsp", "r.tmp", r_path, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(r_path_argv, "-fuse-ld=lld-21", rsp_tok, "--ld-path=")
+        let r_std = resolve_elf_lld_for_cc_flags_with(no_lld_cc, [rsp_tok.clone()], "", "", false, [], [std_d.clone()], [keg23_d.clone()], [], style)
+        assert r_std == LinkLld.Versioned { ver: 21u64 }
+        let r_plain_path = resolve_elf_lld_for_cc_flags_with(no_lld_cc, [rsp_tok.clone()], keg_d, "", false, [], [], [keg23_d.clone()], [], style)
+        assert r_plain_path == LinkLld.Lld
+        let r_plain_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: [rsp_tok.clone()] }, "r.rsp", "r.tmp", r_plain_path, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(r_plain_argv, "-fuse-ld=lld", rsp_tok, "--ld-path=")
+        // Sibling + keg-only: skips keg and unpins sibling before `@rsp` (`Lld` for plain, `Versioned { 21 }` for `multi_cc`).
+        let r_sib = resolve_elf_lld_for_cc_flags_with(ndk_cc, [rsp_tok.clone()], "", "", false, [], [], [keg23_d.clone()], [keg_d.clone()], style)
+        assert r_sib == LinkLld.Lld
+        let r_sib_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: [rsp_tok.clone()] }, "r.rsp", "r.tmp", r_sib, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(r_sib_argv, "-fuse-ld=lld", rsp_tok, "--ld-path=")
+        let r_sib21 = resolve_elf_lld_for_cc_flags_with(multi_cc, [rsp_tok.clone()], "", "", false, [], [], [keg23_d.clone()], [keg_d.clone()], style)
+        assert r_sib21 == LinkLld.Versioned { ver: 21u64 }
+        let r_sib21_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: [rsp_tok.clone()] }, "r.rsp", "r.tmp", r_sib21, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(r_sib21_argv, "-fuse-ld=lld-21", rsp_tok, "--ld-path=")
+        // `@rsp` following `-L` / `-B` or paired with `--ld-path=` (no visible `-fuse-ld=`): `Absent`.
+        assert resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["-L", rsp_tok.clone()], "", "", false, [], [], [keg23_d.clone()], [], style) == LinkLld.Absent
+        assert resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["-B/custom", rsp_tok.clone()], "", "", false, [], [], [], [keg_d.clone()], style) == LinkLld.Absent
+        assert resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["--ld-path=/custom/ld.lld", rsp_tok.clone()], "", "", false, [], [], [keg23_d.clone()], [], style) == LinkLld.Absent
+        // Explicit `-fuse-ld=` paired with `@rsp` on a keg-only host downgrades the keg to `Lld`
+        // (preserving ThinLTO and CDylib `--undefined-version` parity with compile) without `--ld-path=`.
+        let r_fuse_rsp = resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["-fuse-ld=lld-22", rsp_tok.clone()], "", "", false, [], [], [keg23_d.clone()], [keg_d.clone()], style)
+        assert r_fuse_rsp == LinkLld.Lld
+        let r_rsp_fuse = resolve_elf_lld_for_cc_flags_with(no_lld_cc, [rsp_tok.clone(), "-fuse-ld=lld-22"], "", "", false, [], [], [], [keg_d.clone()], style)
+        assert r_rsp_fuse == LinkLld.Lld
+        assert resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["-fuse-ld=lld-22", rsp_tok.clone()], "", "", true, [], [], [keg23_d.clone()], [keg_d], style) == LinkLld.Lld
+        assert resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["-fuse-ld=lld-22", rsp_tok.clone()], "", "", false, [], [], [], [], style) == LinkLld.Absent
+        assert resolve_elf_lld_for_cc_flags_with(no_lld_cc, ["-fuse-ld=bfd", rsp_tok.clone()], "", "", false, [], [], [keg23_d.clone()], [], style) == LinkLld.Absent
+        let r_fuse_rsp_argv = link_argv_with(rel_exe, LinkInputs { ld_flags: ["-fuse-ld=lld-22", rsp_tok.clone()] }, "r.rsp", "r.tmp", r_fuse_rsp, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(r_fuse_rsp_argv, "-fuse-ld=lld", "-fuse-ld=lld-22", "--ld-path=")
+        assert r_fuse_rsp_argv.contains("-flto=thin") && r_fuse_rsp_argv.contains("-Wl,--icf=safe")
+        let r_rsp_fuse_cd = link_argv_with(rel_cd, LinkInputs { ld_flags: [rsp_tok.clone(), "-fuse-ld=lld-22"] }, "r.rsp", "r.tmp", r_rsp_fuse, LinkKnobs { lto: LtoMode.Thin })
+        ltt_assert_flag_before(r_rsp_fuse_cd, "-fuse-ld=lld", rsp_tok, "--ld-path=")
+        assert r_rsp_fuse_cd.contains("-flto=thin") && r_rsp_fuse_cd.contains("-Wl,--undefined-version")
         assert resolve_elf_lld_for_cc_with("", "", "", [], [std_d.clone()], [], [], style) == LinkLld.Versioned { ver: 21u64 }
         assert resolve_elf_lld_for_cc_with(path_join_sep(dir, "missing-clang$ext"), "", "", [], [std_d.clone()], [], [], style) == LinkLld.Versioned { ver: 21u64 }
         let gcc_cc = path_join_sep(gcc_bin, "gcc$ext")
