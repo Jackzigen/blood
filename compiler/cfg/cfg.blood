@@ -430,14 +430,15 @@ priv fn add_incoming_edge(mut preds: Vec<u32>, to: BlockId) {
     if ti < preds.len() && preds[ti] < std.u32.MAX { preds[ti] += 1u32 }
 }
 
-/// Counts every incoming edge per block (counting duplicate edges separately) plus the implicit
-/// `+1` entry predecessor on `g.entry`, saturating at `std.u32.MAX` and ignoring out-of-range
-/// block IDs (unlike `term_count_preds`, which omits the entry edge and tracks `first_pred`).
+/// Counts every incoming edge across all block rows, including unreachable ones (counting
+/// duplicate edges separately), plus the implicit `+1` entry predecessor on `g.entry`,
+/// saturating at `std.u32.MAX` and ignoring out-of-range block IDs (unlike `term_count_preds`,
+/// which accumulates a single caller-chosen `Term` into a caller-supplied `Vec<u64>` tracking
+/// `first_pred`, omitting the entry edge with no bounds check or saturation).
 pub fn Cfg.incoming_edge_counts(g: Cfg) -> Vec<u32> {
-    let n = g.blocks.rows.len()
-    let preds = Vec.filled(n, 0u32)
-    for bi in 0..n {
-        let _ = term_each_target(g.blocks.rows[bi].term) { to =>
+    let preds = Vec.filled(g.blocks.rows.len(), 0u32)
+    for blk in g.blocks.rows {
+        let _ = term_each_target(blk.term) { to =>
             add_incoming_edge(mut preds, to)
             true
         }
