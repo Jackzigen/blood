@@ -2257,6 +2257,29 @@ test "frozen_bind: 6-file batch skipping batch_dots binds identically to 32-file
     }
 }
 
+priv fn fbt_freeze_index(ix_live: NameIndex) -> NameIndex {
+    let fkeys: Map<BindKey, Lineage> = Map.new()
+    let fords: Map<Lineage, u64> = Map.new()
+    let fonly: Set<BindKey> = Set.new()
+    for i in 0..ix_live.entries.keys.len() {
+        let k = ix_live.entries.keys.get(i)
+        let lin = ix_live.entries.values.get(i).lineage
+        fkeys.insert(k.clone(), lin)
+        fords.insert(lin, i)
+        if k is BindKey.Item { scope: VisScope.Private { unit_path }, ns, name } {
+            let pk = NsShortKey { pkg: pkg_id_of_path(ix_live.pkgs, unit_path), ns: ns.clone(), short: name.clone() }
+            if ix_live.privs.get_view(pk) is Option.Some(po) && po.file_only {
+                let _ = fonly.insert(k.clone())
+            }
+        }
+    }
+    NameIndex {
+        pkgs: ix_live.pkgs.clone(),
+        frozen: freeze_names(fkeys, fords, fonly),
+        test_lineages: ix_live.test_lineages.clone(),
+    }
+}
+
 test "frozen_bind: qualified priv item in another file reports visibility rule across kinds, namespaces, frozen slabs, and isolation boundaries (#1225)" {
     let std_decoys: Vec<SourceUnit> = [
         fb_unit("std/crypto.blood", "namespace std.crypto; pub struct Secret { v: u8 }"),
@@ -2285,26 +2308,7 @@ test "frozen_bind: qualified priv item in another file reports visibility rule a
     let own_lins = fbt_own_lins(callers, ix_live)
     let dot_live = build_dot_index(ix_live)
 
-    // Also test against a frozen NameIndex carrying frozen public keys + frozen non-file-only privs.
-    let fkeys: Map<BindKey, Lineage> = Map.new()
-    let fords: Map<Lineage, u64> = Map.new()
-    let fonly: Set<BindKey> = Set.new()
-    for i in 0..ix_live.entries.keys.len() {
-        let k = ix_live.entries.keys.get(i)
-        let lin = ix_live.entries.values.get(i).lineage
-        fkeys.insert(k.clone(), lin)
-        fords.insert(lin, i)
-        if k is BindKey.Item { scope: VisScope.Private { .. }, ns, name } {
-            let pk = NsShortKey { pkg: pkg_id_of_path(ix_live.pkgs, ""), ns: ns.clone(), short: name.clone() }
-            if ix_live.privs.get_view(pk) is Option.Some(po) && po.file_only {
-                let _ = fonly.insert(k.clone())
-            }
-        }
-    }
-    let ix_frozen = NameIndex {
-        frozen: freeze_names(fkeys, fords, fonly),
-        test_lineages: ix_live.test_lineages.clone(),
-    }
+    let ix_frozen = fbt_freeze_index(ix_live)
     let dot_frozen = build_dot_index(ix_frozen)
 
     let want_fn = "`repro.answer` is `priv` in `main.blood`: only the declaring file can use its qualified name — write `answer` here, or make it `pub`"
@@ -2387,4 +2391,94 @@ test "frozen_bind: qualified priv item in another file reports visibility rule a
     }, CommitRule.WhenClean, 1)?
     assert c_realm.faults.len() == 1 && c_realm.faults[0].diags[0].code is blood.Code.UnboundName
     assert c_realm.faults[0].diags[0].args.len() == 1 && c_realm.faults[0].diags[0].args[0] is blood.DiagArg.Word { text: "blood.sec.secret" }
+}
+
+test "frozen_bind: file-private companions match live index across frozen slabs, nested variants, provide, and test lineages" {
+    // 1. Nested enum variants under both `priv` and `pub` owners report the file-private companion
+    //    prefix (not `write PrivBox.Inner.A here` or a missing hint) on frozen NameIndex.
+    let owner = fb_unit("main.blood", "namespace repro;\npriv struct PrivBox { x: u64 }\npriv enum PrivBox.Inner { A }\npub struct PubBox { x: u64 }\npriv enum PubBox.Inner { A }\n")
+    let callers: Vec<SourceUnit> = [
+        fb_unit("use_priv_var.blood", "namespace repro;\npub fn f() -> bool { let k = repro.PrivBox.Inner.A; k is PrivBox.Inner.A }\n"),
+    ]
+    let all_units: Vec<SourceUnit> = [owner, callers[0].clone()]
+    let ix_live = fbt_ix(all_units)?
+    let ix_frozen = fbt_freeze_index(ix_live)
+    let own_lins = fbt_own_lins(callers, ix_live)
+    let bl = frozen_m2_par_inner(callers, ix_live, build_dot_index(ix_live), own_lins, 1, false, [])
+    let bf = frozen_m2_par_inner(callers, ix_frozen, build_dot_index(ix_frozen), own_lins, 1, false, [])
+    let want_priv = "`repro.PrivBox.Inner` is `priv` to `main.blood`: private companions are visible only in their declaring file — make it `pub`"
+    let want_pub = "`repro.PubBox.Inner` is `priv` to `main.blood`: private companions are visible only in their declaring file — make it `pub`"
+    assert fbt_unbound_hint(bl, 0) == want_priv && fbt_unbound_hint(bf, 0) == want_priv
+    for missed in ["repro.PubBox.Inner", "repro.PubBox.Inner.A"] {
+        let pl: Vec<ParBindOut> = [bl[0].clone()]
+        pl[0].faults[0].diags[0].args = [blood.DiagArg.Word { text: missed.clone() }]
+        let pf = pl.clone()
+        fb_enrich_unbound_from_ix(mut pl, UnitList.Units { units: callers.view_of() }, ix_live, [])
+        fb_enrich_unbound_from_ix(mut pf, UnitList.Units { units: callers.view_of() }, ix_frozen, [])
+        assert fbt_unbound_hint(pl, 0) == want_pub && fbt_unbound_hint(pf, 0) == want_pub
+    }
+    // Live `ix.privs` denial (same-file or test lineage) is final and does not fall through to frozen `file_only`.
+    let shadow_ix = ix_frozen.clone()
+    let shadow_pk = NsShortKey { pkg: pkg_id_of_path(ix_frozen.pkgs, "use_priv_var.blood"), ns: "repro.PubBox", short: "Inner" }
+    shadow_ix.privs.insert(shadow_pk, PrivOwner { file: "use_priv_var.blood", lineage: Lineage { hi: 9u64, lo: 1u64 }, trust: Option.None, file_only: true })
+    let ps: Vec<ParBindOut> = [bl[0].clone()]
+    ps[0].faults[0].diags[0].args = [blood.DiagArg.Word { text: "repro.PubBox.Inner" }]
+    fb_enrich_unbound_from_ix(mut ps, UnitList.Units { units: callers.view_of() }, shadow_ix, [])
+    assert ps[0].faults[0].diags[0].args.len() == 1
+
+    // 2. Sibling `provide` of a file-private layer under a `pub` owner (where `frozen.privs` is
+    //    empty!) and under a `priv` owner reports `PrivacyViolation` on a frozen NameIndex, while
+    //    respecting `test_lineages`, cross-package, and cross-realm isolation.
+    let pub_owner = fb_unit("lib/a.blood", "namespace probe;\npub shareable service Dig { fn dig() -> u64 }\npriv layer Dig.Live: Dig { fn dig() -> u64 { 1 } }\n")
+    let priv_owner = fb_unit("lib/p.blood", "namespace probe;\npriv shareable service Hid { fn hid() -> u64 }\npriv layer Hid.Live: Hid { fn hid() -> u64 { 2 } }\n")
+    let pkgs: Vec<blood.PkgMeta> = [
+        blood.PkgMeta { id: blood.PackageId.of_root("lib"), trust: .User, allow_ffi: false, root: "lib", entry: "" },
+        blood.PkgMeta { id: blood.PackageId.of_root("app"), trust: .User, allow_ffi: false, root: "app", entry: "" },
+    ]
+    let pub_seed = stage_projected(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: pub_owner }] }, .WhenClean, 1)?
+    let pub_frozen = fbt_freeze_index(pub_seed.index)
+    assert pub_frozen.frozen.privs.slots.len() == 0u64 && pub_frozen.frozen.keys.slots.len() > 0u64
+
+    let sib_pub = fb_unit("lib/b.blood", "namespace probe;\nfn f() -> u64 { provide { Dig.Live } { Dig.dig() } }\n")
+    let r_pub = stage_mounted(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: sib_pub.clone() }] }, .WhenClean, 1, pub_frozen.clone())?
+    assert r_pub.faults.len() == 1 && r_pub.faults[0].diags[0].code is blood.Code.PrivacyViolation
+    assert r_pub.faults[0].diags[0].args[0] is blood.DiagArg.Word { text } && text.contains("Dig.Live") && text.contains("file-private")
+
+    // Cross-package caller must not learn about `lib/a.blood`'s file-private layer.
+    let foreign = fb_unit("app/b.blood", "namespace probe;\nfn f() -> u64 { provide { probe.Dig.Live } { 0 } }\n")
+    let r_foreign = stage_mounted(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: foreign }] }, .WhenClean, 1, pub_frozen.clone())?
+    assert r_foreign.faults.len() == 1 && r_foreign.faults[0].diags[0].code is blood.Code.UnboundName
+
+    // Marking the companion's lineage as a test lineage suppresses `PrivacyViolation` on both live and frozen indexes.
+    let dig_pk = NsShortKey { pkg: pkg_id_of_path(pub_seed.index.pkgs, "lib/a.blood"), ns: "probe.Dig", short: "Live" }
+    let Option.Some(dig_po) = pub_seed.index.privs.get_view(dig_pk) else { fail NotFound {} }
+    let live_test_ix = pub_seed.index.clone()
+    let _ = live_test_ix.test_lineages.insert(dig_po.lineage)
+    let r_live_t = stage_mounted(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: sib_pub.clone() }] }, .WhenClean, 1, live_test_ix)?
+    assert r_live_t.faults.len() == 1 && r_live_t.faults[0].diags[0].code is blood.Code.UnboundName
+    let frozen_test_ix = pub_frozen.clone()
+    let _ = frozen_test_ix.test_lineages.insert(dig_po.lineage)
+    let r_frozen_t = stage_mounted(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: sib_pub.clone() }] }, .WhenClean, 1, frozen_test_ix)?
+    assert r_frozen_t.faults.len() == 1 && r_frozen_t.faults[0].diags[0].code is blood.Code.UnboundName
+
+    // Malformed `frozen.privs` fails closed instead of exposing `frozen.keys` entries as `file_only`.
+    let bad_frozen = pub_frozen.clone()
+    bad_frozen.frozen.privs = FrozenLookup { slots: [], rows: [1u8] }
+    let r_bad = stage_mounted(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: sib_pub }] }, .WhenClean, 1, bad_frozen)?
+    assert r_bad.faults.len() == 1 && r_bad.faults[0].diags[0].code is blood.Code.UnboundName
+
+    // Under a `priv` owner on a frozen index, sibling `provide` also upgrades to `PrivacyViolation`.
+    let priv_seed = stage_projected(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: priv_owner }] }, .WhenClean, 1)?
+    let priv_frozen = fbt_freeze_index(priv_seed.index)
+    let sib_priv = fb_unit("lib/q.blood", "namespace probe;\nfn f() { provide { Hid.Live } { () } }\n")
+    let r_priv = stage_mounted(IngestDelta { pkgs, ops: [DeltaOp.Upsert { unit: sib_priv }] }, .WhenClean, 1, priv_frozen)?
+    assert r_priv.faults.len() == 1 && r_priv.faults[0].diags[0].code is blood.Code.PrivacyViolation
+
+    // Cross-realm isolation (same default package, Compiler vs User realm) on a frozen index.
+    let comp_owner = fb_unit("compiler/sec.blood", "namespace blood.sec;\npub shareable service Gate { fn ok() -> u64 }\npriv layer Gate.Live: Gate { fn ok() -> u64 { 1 } }\n")
+    let comp_seed = stage_projected(IngestDelta { pkgs: [], ops: [DeltaOp.Upsert { unit: comp_owner }] }, .WhenClean, 1)?
+    let comp_frozen = fbt_freeze_index(comp_seed.index)
+    let user_caller = fb_unit("src/app.blood", "namespace blood.sec;\nfn f() { provide { Gate.Live } { () } }\n")
+    let r_realm = stage_mounted(IngestDelta { pkgs: [], ops: [DeltaOp.Upsert { unit: user_caller }] }, .WhenClean, 1, comp_frozen)?
+    assert r_realm.faults.len() == 1 && r_realm.faults[0].diags[0].code is blood.Code.UnboundName
 }
