@@ -11,6 +11,8 @@ priv const RUN_STD_IDENTITY_DOMAIN: str = "blood.run.std.v1"
 priv const RUN_KEY_HEX_LEN: u64 = 16u64
 /// Fixed relative filename used inside the ephemeral staged workspace for a standalone script.
 priv const RUN_SCRIPT_STAGED_FILE: str = "main.blood"
+/// Default namespace inherited by standalone scripts without a leading `namespace` header.
+priv const RUN_SCRIPT_DEFAULT_NS: str = "script"
 /// Maximum standalone script file size read into memory (16 MiB).
 priv const RUN_SCRIPT_MAX_BYTES: u64 = 16_777_216u64
 /// POSIX execute-bit mask (`0o111` = `0100 | 0010 | 0001`).
@@ -217,8 +219,8 @@ priv fn run_script_cache_base() -> Option<str> needs { std.os.Libc } {
 /// `blood.parse_leading_namespace`, returning it when present or `"script"` otherwise (including
 /// on invalid UTF-8, leaving encoding diagnostics to the subsequent capture step).
 pub fn run_script_namespace(raw: [u8]) -> str {
-    let src = try { std.bytes.to_str(raw)? } catch { std.Malformed { .. } => return "script" }
-    blood.parse_leading_namespace(src) ?? "script"
+    let src = try { std.bytes.to_str(raw)? } catch { std.Malformed { .. } => return RUN_SCRIPT_DEFAULT_NS }
+    blood.parse_leading_namespace(src) ?? RUN_SCRIPT_DEFAULT_NS
 }
 
 /// Whether `kv` (`KEY=VALUE`) is any internal `BLOOD_PROFILE_*` environment variable.
@@ -874,7 +876,7 @@ priv fn run_build_script(
         script_source: .Some(ScriptSourceOverride {
             staged_path: RUN_SCRIPT_STAGED_FILE,
             display_path: stage.display_path.clone(),
-            default_ns: "script",
+            default_ns: RUN_SCRIPT_DEFAULT_NS,
         }),
     }
     let loaded_lib = move lib

@@ -350,12 +350,14 @@ priv struct Qv2RunOpts {
     priv script_source: Option<ScriptSourceOverride> = .None
 }
 
+@derive(Copy)
+priv enum StagedUnitField { DefaultNs, Path }
+
 priv fn ScriptSourceOverride.remap_path(s: ScriptSourceOverride, path: str) -> str {
     if path == s.staged_path { s.display_path.clone() } else { path.clone() }
 }
 
-priv fn ScriptSourceOverride.apply_default_ns(s: ScriptSourceOverride, mut capture: QueryCapture) {
-    if s.default_ns == "" { return }
+priv fn ScriptSourceOverride.update_staged_units(s: ScriptSourceOverride, mut capture: QueryCapture, field: StagedUnitField) {
     for i in 0u64..capture.delta.ops.len() {
         let matched = capture.delta.ops[i] is .Upsert { unit } && unit.path == s.staged_path
         if !matched { continue }
@@ -363,12 +365,23 @@ priv fn ScriptSourceOverride.apply_default_ns(s: ScriptSourceOverride, mut captu
         match move taken {
             .Upsert { unit } => {
                 let updated = move unit
-                updated.default_ns = s.default_ns.clone()
+                match field {
+                    .DefaultNs => { updated.default_ns = s.default_ns.clone() }
+                    .Path => { updated.path = s.display_path.clone() }
+                }
                 capture.delta.ops[i] = .Upsert { unit: move updated }
             }
-            _ => ()
+            .RemoveKey { .. } | .RemoveFile { .. } => ()
         }
     }
+}
+
+/// Tag the staged script unit's `default_ns` in place. Kept as a namespace-private free function
+/// (rather than `priv fn ScriptSourceOverride.*`, which is file-private) so `run_tests.blood`
+/// shares the exact production helper without widening visibility.
+priv fn script_source_apply_default_ns(s: ScriptSourceOverride, mut capture: QueryCapture) {
+    if s.default_ns == "" { return }
+    s.update_staged_units(mut capture, .DefaultNs)
 }
 
 priv fn ScriptSourceOverride.remap_diag(s: ScriptSourceOverride, d: blood.Diag) -> blood.Diag {
@@ -380,19 +393,8 @@ priv fn ScriptSourceOverride.remap_diag(s: ScriptSourceOverride, d: blood.Diag) 
 }
 
 priv fn ScriptSourceOverride.remap_capture(s: ScriptSourceOverride, mut capture: QueryCapture) {
-    for i in 0u64..capture.delta.ops.len() {
-        let matched = capture.delta.ops[i] is .Upsert { unit } && unit.path == s.staged_path
-        if !matched { continue }
-        let taken = std.mem.replace<blood.ingest.DeltaOp>(mut capture.delta.ops[i], .RemoveFile { path: "" })
-        match move taken {
-            .Upsert { unit } => {
-                let updated = move unit
-                updated.path = s.display_path.clone()
-                capture.delta.ops[i] = .Upsert { unit: move updated }
-            }
-            _ => ()
-        }
-    }
+    if s.staged_path == s.display_path { return }
+    s.update_staged_units(mut capture, .Path)
 }
 
 /// Rewrite staged `.Store` context paths in place without cloning `StoreSpanContext` payloads.
@@ -410,7 +412,7 @@ priv fn ScriptSourceOverride.remap_contexts(s: ScriptSourceOverride, mut context
                 updated.path = s.display_path.clone()
                 vals[i] = .Store { ctx: move updated, hint }
             }
-            _ => ()
+            .Presented { .. } | .Text { .. } => ()
         }
     }
 }
@@ -780,7 +782,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
     let discover_ns = blood.drive_core.advance_span(mut prof, mut phase, .Read)
     if lib.paths.len() != 0 { request.upstream = .Some(lib.key) }
     let capture = query_v2_capture_profiled(mut disk, root, program, mut stats, read_stats, mut prof)
-    if opts.script_source is .Some(s) { s.apply_default_ns(mut capture) }
+    if opts.script_source is .Some(s) { script_source_apply_default_ns(s, mut capture) }
     let read_ns = blood.drive_core.advance_span(mut prof, mut phase, .OpenStore)
     // A cold K2 store is created under the driver's own database directory, which this verb
     // owns because the shadow path never opens the legacy store.
@@ -858,7 +860,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
     if patch is .None && capture.omitted.len() != 0 {
         fallback_ns = blood.drive_core.advance_span(mut prof, mut phase, .Read)
         capture = query_v2_capture_profiled(mut disk, root, program, mut stats, false, mut prof)
-        if opts.script_source is .Some(s) { s.apply_default_ns(mut capture) }
+        if opts.script_source is .Some(s) { script_source_apply_default_ns(s, mut capture) }
         if capture.faults.len() != 0 {
             blood.drive_core.advance_span(mut prof, mut phase, .Render)
             let faults = std.mem.replace<Vec<blood.ingest.LocatedFault>>(mut capture.faults, [])
@@ -1461,7 +1463,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
             let loaded: Option<()> = try lib.load(mut disk, std_cache)
             if loaded is .Some(_) {
                 let fresh = query_v2_capture_profiled(mut disk, root, program, mut stats, false, mut prof)
-                if opts.script_source is .Some(s) { s.apply_default_ns(mut fresh) }
+                if opts.script_source is .Some(s) { script_source_apply_default_ns(s, mut fresh) }
                 if fresh.faults.len() == 0 && fresh.digests == capture.digests {
                     restore_sites(mut sites, lib, fresh.delta, rule, workers, program.names)
                 }
