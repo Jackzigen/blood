@@ -21,7 +21,7 @@ In code: `std.perf.now_ns()`, and per-thread `heap_allocs()`, `heap_bytes()` and
 
 ## Benchmarks
 
-`blood bench [-k SUBSTR] [--samples N] [--hw] [--save TAG] [--compare REF]` runs every public `bench_*` function (`mut b: std.perf.Bencher` -> `u64`, no `needs`, `fails`, `requires` or type params). Any matched benchmark declaring `needs` exits 1 (`unsupported_service_needs` in `--json`) before running:
+`blood bench [-k SUBSTR] [--samples N] [--hw] [--save TAG] [--compare REF]` runs every public `bench_*` function (`mut b: std.perf.Bencher` -> `u64`, no `needs`, `fails`, `requires` or type params). Any matched benchmark declaring `needs` exits 1 (`unsupported_service_needs` in `--json`) before running any benchmark:
 
 ```blood
 pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
@@ -58,7 +58,7 @@ pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
 - Hot output: `std.bytes.Bytes` (`push_byte`, `push_bytes`, `push_str`, `push_u64`, `push_hex`). Use `push_bytes(d[a..b])`, not byte by byte. `write_spare` appends without zero-filling first.
 - Repeated `s.byte(i)` on an owned `str` checks where the text lives each time; take `let b: [u8] = s` once.
 - Avoid `Vec.remove(0)` in loops (shifts the rest): use `std.VecDeque.pop_front`, a cursor, or `v.reverse()` + `v.pop()`.
-- Replace scans inside loops with a `Map`/`Set`, sort once at the end, and move big buffers instead of cloning them.
+- Replace loop scans with a `Map`/`Set`, sort once at the end, and move big buffers instead of cloning.
 
 ## Files and sockets
 
