@@ -364,8 +364,8 @@ test "K2 bench reports otherwise-eligible benchmarks excluded for service needs 
         let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 7, b: 8, c: 9, d: 15 }, "")?
         let db = "$dir/db"
         let chk = b2b_check(root, db, id)
-        if chk.code != 0u8 { provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln(chk.text) } }
-        assert chk.code == 0u8
+        if chk.code != 0 { provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln(chk.text) } }
+        assert chk.code == 0
         let head = b2b_head(db)
         assert head.starts_with("bytes:")
 
@@ -373,7 +373,7 @@ test "K2 bench reports otherwise-eligible benchmarks excluded for service needs 
         let save_file = "$dir/should-not-exist.jsonl"
         let mixed_req = BenchRequest { targets: ["src/plain.blood", "src/mixed.blood"], save: .Some(save_file.clone()) }
         let mixed_out = b2b_bench(root, b2b_inv(db, .Bench { req: mixed_req.clone() }), id)
-        assert mixed_out.code == 1u8
+        assert mixed_out.code == 1
         assert mixed_out.text.starts_with("bench: excluded 2 benchmarks that declare `needs`:")
         assert mixed_out.text.contains("app.bench_alpha_svc (src/mixed.blood): needs { app.SvcA, std.sys.Env }")
         assert mixed_out.text.contains("app.bench_of_a_file (src/mixed.blood): needs { std.sys.Env }")
@@ -387,16 +387,16 @@ test "K2 bench reports otherwise-eligible benchmarks excluded for service needs 
 
         // TTY format produces the same diagnostic, and JSON carries structured excluded entries (deduplicated & sorted).
         let tty_out = b2b_bench(root, CliInvocation { format: .Tty, ..b2b_inv(db, .Bench { req: mixed_req }) }, id)
-        assert tty_out.code == 1u8 && tty_out.text == mixed_out.text
+        assert tty_out.code == 1 && tty_out.text == mixed_out.text
 
         let dup_req = BenchRequest { targets: ["src/mixed.blood", "src/mixed.blood"] }
         let json_out = b2b_bench(root, CliInvocation { format: .Json, ..b2b_inv(db, .Bench { req: dup_req }) }, id)
-        assert json_out.code == 1u8
+        assert json_out.code == 1
         let err_doc = std.json.decode<blood.diag.ErrorJson>(json_out.text.trim())?
         assert !err_doc.ok && err_doc.error == "unsupported_service_needs"
         assert !err_doc.message.contains("note:")
         let probe = std.json.decode<BenchExcludedJson>(json_out.text.trim())?
-        assert !probe.ok && probe.error == "unsupported_service_needs" && probe.excluded.len() == 2u64
+        assert !probe.ok && probe.error == "unsupported_service_needs" && probe.excluded.len() == 2
         assert probe.excluded[0].name == "app.bench_alpha_svc" && probe.excluded[0].path == "src/mixed.blood"
         assert probe.excluded[0].services == ["app.SvcA", "std.sys.Env"]
         assert probe.excluded[1].name == "app.bench_of_a_file" && probe.excluded[1].path == "src/mixed.blood"
@@ -404,39 +404,39 @@ test "K2 bench reports otherwise-eligible benchmarks excluded for service needs 
         assert probe.excluded[1].reason.contains("std.sys.Env")
 
         let solo_out = b2b_bench(root, b2b_inv(db, .Bench { req: BenchRequest { targets: ["src/svc_only.blood"] } }), id)
-        assert solo_out.code == 1u8 && solo_out.text.contains("excluded 1 benchmark that declares `needs`:")
+        assert solo_out.code == 1 && solo_out.text.contains("excluded 1 benchmark that declares `needs`:")
         assert solo_out.text.contains("app.bench_solo_svc") && !solo_out.text.contains("note:")
 
         let k_one = b2b_bench(root, CliInvocation { format: .Json, ..b2b_inv(db, .Bench { req: BenchRequest { filter: "of_a_file" } }) }, id)
-        assert k_one.code == 1u8
+        assert k_one.code == 1
         let k_one_probe = std.json.decode<BenchExcludedJson>(k_one.text.trim())?
-        assert k_one_probe.excluded.len() == 1u64 && k_one_probe.excluded[0].name == "app.bench_of_a_file"
+        assert k_one_probe.excluded.len() == 1 && k_one_probe.excluded[0].name == "app.bench_of_a_file"
         assert !k_one_probe.message.contains("note:")
 
         let k_none = b2b_bench(root, CliInvocation { format: .Json, ..b2b_inv(db, .Bench { req: BenchRequest { filter: "no_such_bench" } }) }, id)
-        assert k_none.code == 1u8
+        assert k_none.code == 1
         let k_none_err = std.json.decode<blood.diag.ErrorJson>(k_none.text.trim())?
         assert k_none_err.error == "no_benchmarks" && !k_none_err.message.contains("bench_of_a_file")
 
         // Explicit named target: service-only and non-`bench_` service functions use the same diagnostic; `needs` + `requires` stays `invalid_signature`.
         let named_helper = b2b_bench(root, CliInvocation { format: .Json, ..b2b_inv(db, .Bench { req: BenchRequest { targets: ["app.helper_svc"] } }) }, id)
-        assert named_helper.code == 1u8
+        assert named_helper.code == 1
         let nh_probe = std.json.decode<BenchExcludedJson>(named_helper.text.trim())?
-        assert nh_probe.error == "unsupported_service_needs" && nh_probe.excluded.len() == 1u64 && nh_probe.excluded[0].name == "app.helper_svc"
+        assert nh_probe.error == "unsupported_service_needs" && nh_probe.excluded.len() == 1 && nh_probe.excluded[0].name == "app.helper_svc"
 
         let named_filtered = b2b_bench(root, CliInvocation { format: .Json, ..b2b_inv(db, .Bench { req: BenchRequest { targets: ["app.bench_of_a_file"], filter: "tiny" } }) }, id)
-        assert named_filtered.code == 1u8
+        assert named_filtered.code == 1
         assert (std.json.decode<blood.diag.ErrorJson>(named_filtered.text.trim())?).error == "no_benchmarks"
 
         let named_req = b2b_bench(root, CliInvocation { format: .Json, ..b2b_inv(db, .Bench { req: BenchRequest { targets: ["app.bench_req_svc"] } }) }, id)
-        assert named_req.code == 1u8
+        assert named_req.code == 1
         let nr_err = std.json.decode<blood.diag.ErrorJson>(named_req.text.trim())?
         assert nr_err.error == "invalid_signature" && nr_err.message.contains("requires")
 
         let dir_out = b2b_bench(root, CliInvocation { format: .Json, ..b2b_inv(db, .Bench { req: BenchRequest { targets: ["src/"] } }) }, id)
-        assert dir_out.code == 1u8
+        assert dir_out.code == 1
         let dir_probe = std.json.decode<BenchExcludedJson>(dir_out.text.trim())?
-        assert dir_probe.excluded.len() == 3u64 && dir_probe.message.contains("note: 1 other matching benchmark was not run (`app.bench_tiny`)")
+        assert dir_probe.excluded.len() == 3 && dir_probe.message.contains("note: 1 other matching benchmark was not run (`app.bench_tiny`)")
 
         // Filtering to the plain benchmark (or targeting the plain file) succeeds cleanly with untouched JSON envelope.
         let fast_opts = blood.runner.BenchOptions { samples: 2, warmup_ms: .Some(0), min_ms: .Some(1) }
@@ -452,7 +452,7 @@ test "K2 bench reports otherwise-eligible benchmarks excluded for service needs 
         assert benches.len() == 1 && name_val.as_str() == .Some("app.bench_tiny")
 
         let file_plain = b2b_bench(root, b2b_inv(db, .Bench { req: BenchRequest { targets: ["src/plain.blood"], opts: fast_opts } }), id)
-        assert file_plain.code == 0u8 && file_plain.text.contains("app.bench_tiny") && !file_plain.text.contains("bench_of_a_file")
+        assert file_plain.code == 0 && file_plain.text.contains("app.bench_tiny") && !file_plain.text.contains("bench_of_a_file")
         assert b2b_head(db) == head
     }
 }
@@ -502,7 +502,7 @@ test "K2 bench resolves pinned and unresolved service needs via short_hash and m
         b2b_put(root, "src/app.blood", src)
         let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 7, b: 8, c: 9, d: 16 }, "")?
         let db = "$dir/db"
-        assert b2b_check(root, db, id).code == 0u8
+        assert b2b_check(root, db, id).code == 0
         let inv = b2b_inv(db, .Bench { req: BenchRequest {} })
         let prof = blood.drive_core.RunProfile.with_sink(.Off)
         let lib = QueryStd {}
@@ -511,7 +511,7 @@ test "K2 bench resolves pinned and unresolved service needs via short_hash and m
             .Err(_) => { assert false; return }
         }
         defer read.cs.close()
-        assert read.cs.is_clean() && read.entries.len() > 2u64
+        assert read.cs.is_clean() && read.entries.len() > 2
         let rows = bench_k2_rows(mut read)?
         let (bencher_lin, bencher_def) = match bench_k2_bencher(mut read)? {
             .Some(value) => value
@@ -577,33 +577,33 @@ test "K2 bench resolves pinned and unresolved service needs via short_hash and m
         assert patched_count == 4
 
         let res_plain = bench_k2_discover_rows(mut read.cs, rows, read.observed, BenchK2Ask { targets: [], filter: "plain", fmt: .Json }, bencher_lin, bencher_def, root)
-        assert res_plain is .Ok(picked) && picked.len() == 1u64 && picked[0].name == "app.bench_plain"
+        assert res_plain is .Ok(picked) && picked.len() == 1 && picked[0].name == "app.bench_plain"
 
         let none_out = match bench_k2_discover_rows(mut read.cs, rows, read.observed, BenchK2Ask { targets: [], filter: "nope", fmt: .Json }, bencher_lin, bencher_def, root) {
             .Err(r) => r
             .Ok(_) => { assert false; return }
         }
-        assert none_out.code == 1u8 && (std.json.decode<blood.diag.ErrorJson>(none_out.text.trim())?).error == "no_benchmarks"
+        assert none_out.code == 1 && (std.json.decode<blood.diag.ErrorJson>(none_out.text.trim())?).error == "no_benchmarks"
 
         let nf_out = match bench_k2_discover_rows(mut read.cs, rows, read.observed, BenchK2Ask { targets: ["app.bench_follow"], filter: "plain", fmt: .Json }, bencher_lin, bencher_def, root) {
             .Err(r) => r
             .Ok(_) => { assert false; return }
         }
-        assert nf_out.code == 1u8 && (std.json.decode<blood.diag.ErrorJson>(nf_out.text.trim())?).error == "no_benchmarks"
+        assert nf_out.code == 1 && (std.json.decode<blood.diag.ErrorJson>(nf_out.text.trim())?).error == "no_benchmarks"
 
         let abort_out = match bench_k2_discover_rows(mut read.cs, rows, read.observed, BenchK2Ask { targets: ["app.bench_follow", "app.bench_priv_svc"], filter: "", fmt: .Json }, bencher_lin, bencher_def, root) {
             .Err(r) => r
             .Ok(_) => { assert false; return }
         }
-        assert abort_out.code == 1u8 && (std.json.decode<blood.diag.ErrorJson>(abort_out.text.trim())?).error == "private_benchmark"
+        assert abort_out.code == 1 && (std.json.decode<blood.diag.ErrorJson>(abort_out.text.trim())?).error == "private_benchmark"
 
         let pin_out = match bench_k2_discover_rows(mut read.cs, rows, read.observed, BenchK2Ask { targets: [], filter: "pinned_only", fmt: .Json }, bencher_lin, bencher_def, root) {
             .Err(r) => r
             .Ok(_) => { assert false; return }
         }
-        assert pin_out.code == 1u8
+        assert pin_out.code == 1
         let pin_probe = std.json.decode<BenchExcludedJson>(pin_out.text.trim())?
-        assert !pin_probe.ok && pin_probe.error == "unsupported_service_needs" && pin_probe.excluded.len() == 1u64
+        assert !pin_probe.ok && pin_probe.error == "unsupported_service_needs" && pin_probe.excluded.len() == 1
         assert pin_probe.excluded[0].name == "app.bench_pinned_only" && pin_probe.excluded[0].services == [raw_short.clone()]
         assert pin_probe.message.contains("needs { $raw_short }") && !pin_probe.message.contains("note:")
 
@@ -611,9 +611,9 @@ test "K2 bench resolves pinned and unresolved service needs via short_hash and m
             .Err(r) => r
             .Ok(_) => { assert false; return }
         }
-        assert mix_out.code == 1u8
+        assert mix_out.code == 1
         let mix_probe = std.json.decode<BenchExcludedJson>(mix_out.text.trim())?
-        assert mix_probe.excluded.len() == 1u64 && mix_probe.excluded[0].name == "app.bench_pinned_mixed"
+        assert mix_probe.excluded.len() == 1 && mix_probe.excluded[0].name == "app.bench_pinned_mixed"
         assert mix_probe.excluded[0].services == [raw_short.clone(), "std.sys.Env"]
         assert mix_probe.message.contains("needs { $raw_short, std.sys.Env }")
         assert mix_probe.message.contains("note: 1 other matching benchmark was not run (`app.bench_plain`)")
@@ -622,18 +622,18 @@ test "K2 bench resolves pinned and unresolved service needs via short_hash and m
             .Err(r) => r
             .Ok(_) => { assert false; return }
         }
-        assert lin_out.code == 1u8
+        assert lin_out.code == 1
         let lin_probe = std.json.decode<BenchExcludedJson>(lin_out.text.trim())?
-        assert lin_probe.excluded.len() == 1u64 && lin_probe.excluded[0].name == "app.bench_pinned_lineage"
+        assert lin_probe.excluded.len() == 1 && lin_probe.excluded[0].name == "app.bench_pinned_lineage"
         assert lin_probe.excluded[0].services == [lin_short.clone()] && lin_probe.message.contains("needs { $lin_short }")
 
         let miss_out = match bench_k2_discover_rows(mut read.cs, rows, read.observed, BenchK2Ask { targets: [], filter: "follow_miss", fmt: .Json }, bencher_lin, bencher_def, root) {
             .Err(r) => r
             .Ok(_) => { assert false; return }
         }
-        assert miss_out.code == 1u8
+        assert miss_out.code == 1
         let miss_probe = std.json.decode<BenchExcludedJson>(miss_out.text.trim())?
-        assert miss_probe.excluded.len() == 1u64 && miss_probe.excluded[0].name == "app.bench_follow_miss"
+        assert miss_probe.excluded.len() == 1 && miss_probe.excluded[0].name == "app.bench_follow_miss"
         assert miss_probe.excluded[0].services == [miss_short.clone()] && miss_probe.message.contains("needs { $miss_short }")
 
         let cache = QueryDiagNameCache {}
