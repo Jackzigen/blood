@@ -502,11 +502,11 @@ test "K2 two-phase wired lint widens on implicit cross-package dot-call escapes 
             }
         }
         // Undeclared cross-package dot calls fail under `QtScope.Pkg`; declaring `Dep { name: "app" }` resolves them.
-        b2b_put(root, "apps/other/main.blood", "namespace other;\npub fn main() -> u64 { 1u64.make().secret() }\n")
-        let r_undecl = b2b_lint(root, b2b_inv("$dir/db-undecl", Command.Lint { targets: ["apps/app/via_secret.blood"], fix: Option<Apply>.None }), id)
-        assert r_undecl.code != 0 && !r_undecl.text.contains("0 lint findings")
+        b2b_put(root, "apps/other/main.blood", "namespace other\npub fn main() -> u64 { 1u64.make().secret() }\n")
+        let r_undecl = b2b_lint(root, b2b_inv("$dir/db-undecl", .Lint { targets: ["apps/app/via_secret.blood"], fix: .None }), id)
+        assert r_undecl.code != 0 && r_undecl.text.contains("dot_call")
         b2b_put(root, "apps/other/package.blood", "Package { name: \"other\", src: \".\", entry: \"other.main\", deps: [Dep { name: \"lib\" }, Dep { name: \"app\" }] }\n")
-        let r_decl = b2b_lint(root, b2b_inv("$dir/db-decl", Command.Lint { targets: ["apps/app/via_secret.blood"], fix: Option<Apply>.None }), id)
+        let r_decl = b2b_lint(root, b2b_inv("$dir/db-decl", .Lint { targets: ["apps/app/via_secret.blood"], fix: .None }), id)
         assert r_decl.code == 0 && r_decl.text.contains("0 lint findings")
 
         // Transitive closure into a `std` package (even with `trust: .User` and name `"std"`) widens to full workspace.
