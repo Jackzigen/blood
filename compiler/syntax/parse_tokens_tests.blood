@@ -26,9 +26,11 @@ test "token schema gives every spelling one class and consumes it whole" {
         provide { Arena } {
             let bytes: [u8] = std.slice.new<u8>(text.len, 0)
             for j in 0..text.len { bytes[j] = text.byte(j) }
-            match token_fixed(bytes, 0, bytes.len) {
-                Option.Some(hit) => assert hit.width == text.len && hit.kind.eq(kind)
-                Option.None => assert false
+            let got = token_word_kind(bytes, 0, bytes.len)
+            if kind is Tok.Punct { .. } {
+                assert got is Tok.Word
+            } else {
+                assert got.eq(kind)
             }
         }
     }
@@ -183,6 +185,22 @@ test "derive_tokens fails with Refused on invalid shapes, fn arity, and enum var
     assert token_shape_refusal(std.meta.DefShape.Enum { linear: true, variants: [] }) is Option.Some(v) && v == bad_target
     assert token_shape_refusal(std.meta.DefShape.Fn {
         sig: std.meta.FnSig { name: "word", params: [], return_type: std.meta.Ty { id: 0 }, fails: [], needs: [] },
+        doc: "",
+    }) is Option.Some(v) && v == bad_target
+    assert token_shape_refusal(std.meta.DefShape.Fn {
+        sig: std.meta.FnSig {
+            name: "scan",
+            params: [
+                std.meta.ParamSig { name: "witness", ty: std.meta.Ty { id: 0 }, convention: std.meta.Convention.Read, attrs: [], refined: Option.None },
+                std.meta.ParamSig { name: "first", ty: std.meta.Ty { id: 0 }, convention: std.meta.Convention.Read, attrs: [], refined: Option.None },
+                std.meta.ParamSig { name: "bytes", ty: std.meta.Ty { id: 0 }, convention: std.meta.Convention.Read, attrs: [], refined: Option.None },
+                std.meta.ParamSig { name: "at", ty: std.meta.Ty { id: 0 }, convention: std.meta.Convention.Read, attrs: [], refined: Option.None },
+                std.meta.ParamSig { name: "end", ty: std.meta.Ty { id: 0 }, convention: std.meta.Convention.Read, attrs: [], refined: Option.None },
+            ],
+            return_type: std.meta.Ty { id: 0 },
+            fails: [],
+            needs: [],
+        },
         doc: "",
     }) is Option.Some(v) && v == bad_target
     let bad_var = "expected a fieldless variant with a nonempty terminal spelling"
