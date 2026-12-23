@@ -495,15 +495,19 @@ test "K2 two-phase wired lint widens on implicit cross-package dot-call escapes 
         b2b_put(root, "apps/broken/main.blood", "namespace broken;\npub fn main() -> u64 { 0u64 }\n")
         for i in 0..widen_targets.len() {
             let ro = b2b_lint(root, b2b_inv("$dir/db-wo-$i", Command.Lint { targets: [widen_targets[i].clone()], fix: Option<Apply>.None }), id)
-            let is_dead_only = widen_targets[i] == "apps/app/via_fn_secret.blood"
-            let want: u8 = if is_dead_only { 0u8 } else { 1u8 }
-            if ro.code != want { std.os.eprint("unexpected lint result for ${widen_targets[i]}: code=${ro.code}\n${ro.text}\n")? }
-            if is_dead_only {
-                assert ro.code == 0u8 && ro.text.contains("0 lint findings")
+            if widen_targets[i] == "apps/app/via_fn_secret.blood" {
+                assert ro.code == 0 && ro.text.contains("0 lint findings")
             } else {
-                assert ro.code == 1u8 && ro.text.contains("unwired_export")
+                assert ro.code == 1 && ro.text.contains("unwired_export")
             }
         }
+        // Undeclared cross-package dot calls fail under `QtScope.Pkg`; declaring `Dep { name: "app" }` resolves them.
+        b2b_put(root, "apps/other/main.blood", "namespace other;\npub fn main() -> u64 { 1u64.make().secret() }\n")
+        let r_undecl = b2b_lint(root, b2b_inv("$dir/db-undecl", Command.Lint { targets: ["apps/app/via_secret.blood"], fix: Option<Apply>.None }), id)
+        assert r_undecl.code != 0 && !r_undecl.text.contains("0 lint findings")
+        b2b_put(root, "apps/other/package.blood", "Package { name: \"other\", src: \".\", entry: \"other.main\", deps: [Dep { name: \"lib\" }, Dep { name: \"app\" }] }\n")
+        let r_decl = b2b_lint(root, b2b_inv("$dir/db-decl", Command.Lint { targets: ["apps/app/via_secret.blood"], fix: Option<Apply>.None }), id)
+        assert r_decl.code == 0 && r_decl.text.contains("0 lint findings")
 
         // Transitive closure into a `std` package (even with `trust: .User` and name `"std"`) widens to full workspace.
         let sroot = "$dir/ws-std"

@@ -2884,12 +2884,12 @@ test "K2 P1 dirty ws-reach: durable cert reuses across base advances, allows ung
     }
 }
 
-test "K2 P1 dirty ws-reach: uncalled std probing non-durable signature via shared trait impl reuses cert and fails closed on edit" {
+test "K2 P1 dirty ws-reach: uncalled std under StdOnly probes non-durable binding via shared bucket, stays incremental on edit, and fails closed on bucket change" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir = std.os.temp_dir(sse_tmp(), "k2-p1-extra-in")?
         defer { std.os.remove_all(dir) ?? () }
         // Field-projected receiver `h.inner.tag()` triggers an `OpenDot { op: "tag" }` lookup in
-        // uncalled `std.unused_probe`, probing cached `app.LocalTag.Signature` without emitting an edge.
+        // uncalled `std.unused_probe`, reading only `app.LocalTag.Binding` under `QtScope.StdOnly` without emitting an edge.
         // Mount `std` upstream with `lib.frozen = true` so it stays durable without `StdPrefix`.
         assert qv2_std_source(dir, "${KF_ASSERTS_SHIM}pub trait Tag { fn tag(x: Self) -> u64 }\npub struct StdBox { v: u64 }\npub struct Holder { inner: StdBox }\nimpl Tag for StdBox { fn tag(x: StdBox) -> u64 { x.v } }\npub fn unused_probe(h: Holder) -> u64 { h.inner.tag() }\npub fn unused_other() -> u64 { 2u64 }\n")? == 0u8
         let root = "$dir/app"

@@ -378,35 +378,16 @@ priv fn qt_probe<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: R, 
     if waiting is .Some(fault) { fail fault }
 }
 
-/// Resolve `self_ty`'s `view`-stripped `ImplHead` from `v`, matching `check_impl_overlap`'s
-/// `view`-stripped unification so `impl Trait for view T` also probes `(Trait, T)`.
-priv fn qt_impl_stripped_head(v: SigsView, home_row: u64, self_ty: blood.TyId) -> Option<ImplHead> {
+/// Resolve `ImplHead` at node index `idx` of `home_row`'s signature, reusing `qt_sig_walk_named`
+/// (which guards empty/forwarded `SlotPath`s) and `qt_lineage`.
+priv fn qt_impl_sig_head(v: SigsView, home_row: u64, idx: u64) -> Option<ImplHead> {
     let nodes = v.env.sig_view(home_row).types.nodes
-    let idx = blood.Ordinal.index(self_ty)
-    let steps: u64 = 0
-    while idx < nodes.len() && steps <= nodes.len() {
-        if nodes[idx] is .View { elem } {
-            idx = blood.Ordinal.index(elem)
-            steps = steps + 1
-        } else {
-            break
-        }
-    }
     if idx >= nodes.len() { return .None }
     match nodes[idx] {
-        .Named { slot, .. } => {
-            if slot.slots.len() == 0 { return .None }
-            let cur = home_row
-            let lin_out: Option<blood.ingest.Lineage> = .None
-            for s in slot.slots {
-                let su = s.to_u64()
-                if cur >= v.edges.len() || su >= v.edges[cur].len() { return .None }
-                let .Some(lin) = v.edges[cur][su] else { return .None }
-                lin_out = .Some(lin)
-                let .Some(next) = v.at.get_cloned(as_id(lin)) else { return .None }
-                cur = next.to_u64()
-            }
-            let .Some(nl) = lin_out else { return .None }
+        .Named { .. } => {
+            let .Some(cur) = qt_sig_walk_named(v, home_row, idx) else { return .None }
+            if cur >= v.env.lineages.len() { return .None }
+            let .Some(nl) = qt_lineage(v.env.lineages[cur]) else { return .None }
             .Some(ImplHead.referenced(v.env.sig_view(cur).node, nl))
         }
         node => ImplHead.typed(node)
@@ -414,32 +395,36 @@ priv fn qt_impl_stripped_head(v: SigsView, home_row: u64, self_ty: blood.TyId) -
 }
 
 /// When checking an `impl` under a restricted `QtScope`, `qt_probe` filters out foreign `priv impl`s
-/// and out-of-scope packages so normal trait/method resolution cannot see them. Coherence still
-/// needs the unfiltered candidate set for `(trait_origin, head)` (plus `view`-stripped head and
-/// `Wildcard`) so overlapping declarations cannot hide behind visibility. Returns `None` when no
-/// hidden sibling candidate exists so the main `env` stays untouched on both paths.
+/// and out-of-scope packages so normal trait/method resolution cannot see them, and `qt_types_heads`
+/// skips the unfiltered `.ImplFamily` load on headless receivers. Coherence still needs the
+/// unfiltered sibling set so overlapping declarations cannot hide behind visibility. Returns `None`
+/// when no hidden sibling candidate exists so the main `env` stays untouched on both paths.
 priv fn qt_coherence_env<R: blood_core.Reads + FrontReads>(
-    mut ctx: R, v: SigsView, home: QtHome, w: QtClosure, own_def: blood.Def,
+    mut ctx: R, v: SigsView, home: QtHome, w: QtClosure,
 ) -> Option<blood.Sigs> fails { blood_core.ReadFault } {
     if w.scope is .All { return .None }
     let home_row = home.row.to_u64()
-    if !(v.env.sig_view(home_row).node is .Impl) { return .None }
-    let .Some(shell) = FrontReads.signature(mut ctx, home.id)? else { return .None }
-    let .Some(entry) = shell.row.impl_entry else { return .None }
-    let .Some(trait_row) = v.at.get_cloned(as_id(entry.trait_id)) else { return .None }
-    let blood.SigNode.Trait { origin, .. } = v.env.sig_view(trait_row.to_u64()).node else { return .None }
-    let heads: Vec<ImplHead> = [entry.head]
-    if v.env.sig_view(home_row).node is .Impl { self_ty, .. } {
-        if qt_impl_stripped_head(v, home_row, self_ty) is .Some(sh) && !heads.contains(sh) {
-            heads.push(sh)
+    let own_sig = v.env.sig_view(home_row)
+    let .Impl { target, self_ty, .. } = own_sig.node else { return .None }
+    if target.slots.len() == 0 { return .None }
+    let .Some(trait_row) = body_layout_walk_path(v, home_row, target, 0) else { return .None }
+    let .Trait { origin, .. } = v.env.sig_view(trait_row).node else { return .None }
+    let stripped_idx = blood.Ordinal.index(blood.check.strip_sig_view(own_sig.types, self_ty))
+    let stripped_head = qt_impl_sig_head(v, home_row, stripped_idx)
+    let buckets: Vec<CandidateBucket> = []
+    match stripped_head {
+        .Some(sh) => {
+            buckets.push(.Impl { trait_origin: origin, head: FrontReads.head_key(mut ctx, sh) })
+            if sh != .Wildcard {
+                buckets.push(.Impl { trait_origin: origin, head: FrontReads.head_key(mut ctx, .Wildcard) })
+            }
         }
+        .None => buckets.push(.ImplFamily { trait_origin: origin })
     }
-    if !heads.contains(.Wildcard) { heads.push(.Wildcard) }
     let waiting: Option<blood_core.ReadFault> = .None
     let extra: Vec<blood_core.DefId> = []
     let seen = Set.new<blood_core.DefId>()
-    for h in heads {
-        let bucket = CandidateBucket.Impl { trait_origin: origin, head: FrontReads.head_key(mut ctx, h) }
+    for bucket in buckets {
         let cands: Vec<blood_core.DefId> = try { qt_candidates(mut ctx, bucket)? } catch {
             fault => { record_need(mut ctx, mut waiting, fault)?; [] }
         }
@@ -465,8 +450,6 @@ priv fn qt_coherence_env<R: blood_core.Reads + FrontReads>(
     coh_v.complete(mut ctx)?
     let coh_env = SigsView.finish(move coh_v)
     qt_bind_handles(mut coh_env)
-    qt_rule_slots(mut coh_env, own_def)
-    for row in w.tail { coh_env.slot.push(row) }
     for row in extra_rows { coh_env.slot.push(row) }
     .Some(move coh_env)
 }
