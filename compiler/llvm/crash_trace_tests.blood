@@ -647,18 +647,24 @@ test "Windows crash runtime uses SetUnhandledExceptionFilter (never VEH), 32 KiB
 
         let uef_fn = extract_ir_fn(exe_ir, "define hidden i32 @__blood_win_unhandled_exception(")
         let unw_fn = extract_ir_fn(exe_ir, "define hidden void @__blood_unwind_write(")
+        let unw_body = extract_ir_fn(exe_ir, "define private void @__blood_unwind_write_body(")
         assert uef_fn.contains("atomicrmw xchg ptr @__blood_in_crash, i32 1 seq_cst")
         assert uef_fn.contains("call void @__blood_rt_write_err(")
+        assert uef_fn.contains("call void @__blood_unwind_write(i32 %code, i64 0, i64 %pc, i64 0, i64 0, i64 0)")
         assert uef_fn.contains("call void @blood_restore_abnormal_exit_async()")
         assert uef_fn.contains("call ptr @GetCurrentProcess()")
         assert uef_fn.contains("call i32 @TerminateProcess(ptr %hp, i32 101)")
-        assert unw_fn.contains("call i16 @RtlCaptureStackBackTrace(i32 0, i32 32, ptr nonnull %frames, ptr null)")
-        assert unw_fn.contains("call void @__blood_rt_write_err(")
+        assert unw_fn.contains("load atomic i8, ptr @__blood_no_backtrace acquire, align 1")
+        assert !unw_fn.contains("= alloca ")
+        assert unw_fn.contains("tail call void @__blood_unwind_write_body(")
+        assert unw_body.contains("call i16 @RtlCaptureStackBackTrace(i32 0, i32 32, ptr nonnull %frames, ptr null)")
+        assert unw_body.contains("call void @__blood_rt_write_err(")
 
         let forbidden: Vec<str> = ["@malloc(", "@free(", "@printf(", "@dprintf(", "@snprintf(", "@fflush("]
         for bad in forbidden {
             assert !uef_fn.contains(bad)
             assert !unw_fn.contains(bad)
+            assert !unw_body.contains(bad)
         }
 
         // Library mode emits COFF /alternatename for blood_rt_scope_unwind instead of define weak.
@@ -675,6 +681,212 @@ test "Windows crash runtime uses SetUnhandledExceptionFilter (never VEH), 32 KiB
             let bld = crash_test_run("set -eu; cd \"$$1\"; \"$cc\" -Wno-override-module -O2 -target $triple -c exe.ll -o exe.o; \"$cc\" -Wno-override-module -O2 -target $triple -c lib.ll -o lib.o", dir.clone())?
             std.os.remove_all(dir)?
             assert bld.status is std.sys.Exit.Code { code: 0 }
+        }
+    }
+}
+
+priv fn win_crash_run_cmd(argv: Vec<str>, env_bt: Option<str>) -> std.sys.Output needs { std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    if env_bt is .Some(val) {
+        let env: Vec<str> = Vec.new()
+        for (k, v) in std.sys.Env.vars() {
+            if std.text.ascii_upper_str(k) != "BLOOD_BACKTRACE" { env.push("$k=$v") }
+        }
+        env.push("BLOOD_BACKTRACE=$val")
+        cmd.env = .Some(env)
+    }
+    provide { std.sys.SystemProcess } { std.sys.Process.run_status(cmd)? }
+}
+
+test "Windows crash runtime dynamically loads dbghelp.dll, demangles blood$ frames with .pdata spillover guard, and falls back to module+0xRVA when stripped" {
+    // 1. POSIX control: Linux and macOS crash runtimes never reference Win32 dbghelp or module APIs.
+    for posix_triple in ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
+        let pir = unit_rt_ir(RtInput { target: posix_triple.clone(), arena_capacity_bytes: 65536, unchecked_bounds: false, mode: .Program })?
+        assert !pir.contains("dbghelp.dll")
+        assert !pir.contains("@LoadLibraryA")
+        assert !pir.contains("@LoadLibraryExA")
+        assert !pir.contains("@SymFromAddr")
+        assert !pir.contains("@GetModuleHandleExA")
+    }
+
+    // 2. Windows x64 and ARM64 IR structure: owned GetModuleHandleExA(0, ...) / safe
+    //    LoadLibraryExA(..., LOAD_LIBRARY_SEARCH_SYSTEM32) balanced by FreeLibrary (never bare
+    //    LoadLibraryA or borrowed GetModuleHandleA), zero-alloca BLOOD_BACKTRACE=0 wrapper,
+    //    stack-overflow bypass, dbghelp try-lock, SymInitialize(..., 0) ownership before
+    //    SymSetOptions + SymRefreshModuleList, SymSetOptions + GetLastError restoration,
+    //    608-byte SYMBOL_INFO buffer (88-byte header), .pdata RtlLookupFunctionEntry guard,
+    //    full _blood$ demangling, and GetModuleHandleExA(6, ...) + GetModuleFileNameA fallback.
+    for triple in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+        let exe_ir = unit_rt_ir(RtInput { target: triple.clone(), arena_capacity_bytes: 65536, unchecked_bounds: false, mode: .Program })?
+        assert !exe_ir.contains("dbghelp.lib")
+        assert !exe_ir.contains("-ldbghelp")
+        assert !exe_ir.contains("@LoadLibraryA")
+        assert !exe_ir.contains("@GetModuleHandleA")
+        assert exe_ir.contains("c\"dbghelp.dll\\00\"")
+        assert exe_ir.contains("c\"SymGetOptions\\00\"")
+        assert exe_ir.contains("c\"SymSetOptions\\00\"")
+        assert exe_ir.contains("c\"SymInitialize\\00\"")
+        assert exe_ir.contains("c\"SymRefreshModuleList\\00\"")
+        assert exe_ir.contains("c\"SymCleanup\\00\"")
+        assert exe_ir.contains("c\"SymFromAddr\\00\"")
+        assert exe_ir.contains("@__blood_no_backtrace = private global i8 0, align 1")
+        assert exe_ir.contains("@__blood_win_dbghelp_busy = private global i32 0, align 4")
+
+        let init_fn = extract_ir_fn(exe_ir, "define hidden void @__blood_rt_init()")
+        assert init_fn.contains("store atomic i8 1, ptr @__blood_no_backtrace release, align 1")
+
+        let unw_wrap = extract_ir_fn(exe_ir, "define hidden void @__blood_unwind_write(")
+        assert unw_wrap.contains("load atomic i8, ptr @__blood_no_backtrace acquire, align 1")
+        assert unw_wrap.contains("br i1 %omit, label %skip_walk, label %walk_begin")
+        assert !unw_wrap.contains("= alloca ")
+
+        let unw_fn = extract_ir_fn(exe_ir, "define private void @__blood_unwind_write_body(")
+        assert unw_fn.contains("icmp eq i32 %signo, -1073741571")
+        assert unw_fn.contains("atomicrmw xchg ptr @__blood_win_dbghelp_busy, i32 1 acquire")
+        assert unw_fn.contains("store atomic i32 0, ptr @__blood_win_dbghelp_busy release, align 4")
+        assert unw_fn.contains("call i32 @GetModuleHandleExA(i32 0, ptr nonnull @.wdbg_dll, ptr nonnull %hmod_slot)")
+        assert unw_fn.contains("call ptr @LoadLibraryExA(ptr nonnull @.wdbg_dll, ptr null, i32 2048)")
+        assert unw_fn.contains("call i32 @FreeLibrary(ptr %dbg_mod)")
+        assert unw_fn.contains("call ptr @GetProcAddress(ptr %hdbg, ptr nonnull @.wdbg_init)")
+        assert unw_fn.contains("call ptr @GetProcAddress(ptr %hdbg, ptr nonnull @.wdbg_refresh)")
+        assert unw_fn.contains("call ptr @GetProcAddress(ptr %hdbg, ptr nonnull @.wdbg_from)")
+        assert unw_fn.contains("call i32 %p_init(ptr %hproc_d, ptr null, i32 0)")
+        assert unw_fn.contains("call i32 %fn_setopt(i32 %opt_prev)")
+        assert unw_fn.contains("call void @SetLastError(i32 %entry_gle)")
+        assert unw_fn.contains("call ptr @RtlLookupFunctionEntry(i64 %qpc, ptr nonnull %ibase_slot, ptr null)")
+        assert unw_fn.contains("store i32 88, ptr %sym_buf, align 8")
+        assert unw_fn.contains("store i32 512, ptr %max_p, align 8")
+        assert unw_fn.contains("getelementptr inbounds i8, ptr %sym_buf, i64 84")
+        assert unw_fn.contains("call i32 @GetModuleHandleExA(i32 6, ptr %qpc_ptr, ptr nonnull %hmod_slot)")
+        assert unw_fn.contains("call i32 @GetModuleFileNameA(ptr %hm_ptr, ptr nonnull %mpath, i32 260)")
+        assert unw_fn.contains("%um2 = icmp eq i8 %uc2, 108") && unw_fn.contains("%um5 = icmp eq i8 %uc5, 100")
+        assert unw_fn.contains("b_pfx:") && unw_fn.contains("b_scan:") && unw_fn.contains("b_cut:")
+        if triple == "aarch64-pc-windows-msvc" {
+            assert unw_fn.contains("%uwd_p = getelementptr inbounds i8, ptr %rf, i64 4")
+            assert unw_fn.contains("%uwd_fl = and i32 %uwd32, 3")
+            assert unw_fn.contains("%is_pk = icmp eq i32 %uwd_fl, 1")
+            assert unw_fn.contains("%arm_fs = select i1 %is_pk, i64 %cand_fs, i64 0")
+        } else {
+            assert unw_fn.contains("rf_x64_uwi:")
+        }
+    }
+
+    // 3. Live machine-code execution of the emitted Windows @__blood_unwind_write runtime.
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
+        let cc = ir_judge_cc()
+        assert cc != ""
+        let td = std.r#test.TempDir.with_prefix("win_crash_584")?
+        defer std.r#test.TempDir.close_quiet(move td)
+
+        if std.os.target() is .Windows {
+            let is_win_arm64 = std.text.ascii_upper_str(std.sys.Env.var("PROCESSOR_ARCHITECTURE") ?? "") == "ARM64"
+            let win_triple: str = if is_win_arm64 { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+            let win_target: LlvmTarget = if is_win_arm64 { .Aarch64Windows } else { .X86_64Windows }
+            let rt_ir: str = "target triple = \"$win_triple\"\n"
+            push_crash_unwind_runtime(mut rt_ir, "hidden ", win_target, false, .Program, .Executable)
+            rt_ir.push("attributes #0 = { nounwind uwtable }\n")
+            let rt_path = td.join("rt_win.ll")?
+            let drv_path = td.join("drv_win.ll")?
+            let sym_exe = td.join("win_sym.exe")?
+            let sym_pdb = td.join("win_sym.pdb")?
+            let strip_exe = td.join("win_strip.exe")?
+            let drv_ir: str = "target triple = \"$win_triple\"\ndeclare hidden void @__blood_unwind_write(i32, i64, i64, i64, i64, i64)\ndefine hidden void @blood_restore_abnormal_exit_async() nounwind { ret void }\ndefine hidden i64 @\"blood$$repro_repro.last_index$$be3250d6bc7ae4966f4769016719c016\"(i64 %n) noinline #0 {\nentry:\n  call void @__blood_unwind_write(i32 0, i64 0, i64 0, i64 0, i64 0, i64 0)\n  ret i64 %n\n}\ndefine hidden i64 @\"blood$$repro_repro.caller$$0a813676ae29a7d1489b75e7d775ade0\"(i64 %n) noinline #0 {\nentry:\n  %v = notail call i64 @\"blood$$repro_repro.last_index$$be3250d6bc7ae4966f4769016719c016\"(i64 %n)\n  %r = add i64 %v, 101\n  ret i64 %r\n}\ndefine i32 @main(i32 %argc, ptr %argv) noinline #0 {\nentry:\n  %z = icmp slt i32 %argc, 0\n  %n = select i1 %z, i64 1, i64 0\n  %r = notail call i64 @\"blood$$repro_repro.caller$$0a813676ae29a7d1489b75e7d775ade0\"(i64 %n)\n  %t = trunc i64 %r to i32\n  ret i32 %t\n}\nattributes #0 = { nounwind uwtable }\n"
+            std.sys.write_text(rt_path, rt_ir)?
+            std.sys.write_text(drv_path, drv_ir)?
+
+            let b1 = win_crash_run_cmd([
+                cc.clone(), "-Wno-override-module", "--target=$win_triple", "-O0", "-fms-runtime-lib=dll", "-fuse-ld=lld",
+                "-Wl,/OPT:NOREF", "-Wl,/DEBUG", "-Xlinker", "/PDB:$sym_pdb",
+                rt_path.clone(), drv_path.clone(), "-lkernel32", "-o", sym_exe.clone(),
+            ], .None)?
+            assert b1.status is .Code { code: 0 }
+            let r1 = win_crash_run_cmd([sym_exe.clone()], .Some("1"))?
+            assert r1.status is .Code { code: 101 }
+            assert r1.stderr.contains("repro_repro.last_index + 0x")
+            assert r1.stderr.contains("repro_repro.caller + 0x")
+            assert r1.stderr.contains("main + 0x")
+
+            let r1_off = win_crash_run_cmd([sym_exe], .Some("0"))?
+            assert r1_off.status is .Code { code: 101 }
+            assert !r1_off.stderr.contains("backtrace:")
+
+            let b2 = win_crash_run_cmd([
+                cc, "-Wno-override-module", "--target=$win_triple", "-O2", "-fms-runtime-lib=dll", "-fuse-ld=lld",
+                "-Wl,/DEBUG:NONE", rt_path, drv_path, "-lkernel32", "-o", strip_exe.clone(),
+            ], .None)?
+            assert b2.status is .Code { code: 0 }
+            let r2 = win_crash_run_cmd([strip_exe], .Some("1"))?
+            assert r2.status is .Code { code: 101 }
+            assert r2.stderr.contains("win_strip.exe+0x")
+            assert !r2.stderr.contains("repro_repro.caller")
+        } else {
+            let host_triple = ir_judge_host_target()
+            let win_ir: str = "target triple = \"$host_triple\"\n"
+            push_crash_unwind_runtime(mut win_ir, "", .X86_64Windows, false, .HostExport, .Executable)
+            win_ir.push("attributes #0 = { nounwind }\n")
+            let ir_path = td.join("win_unw.ll")?
+            let c_path = td.join("mock_win.c")?
+            let bin_path = td.join("mock_win_bin")?
+            let mock_c: str = "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdio.h>\n\nextern void __blood_unwind_write(int32_t signo, int64_t addr, int64_t pc, int64_t fp, int64_t sp, int64_t leaf);\nextern void __blood_rt_init(void);\nvoid blood_restore_abnormal_exit_async(void) {}\nvoid *GetCurrentProcess(void) { return (void *)(uintptr_t)0xCAFEu; }\nint32_t TerminateProcess(void *h, int32_t c) { (void)h; (void)c; return 1; }\nint32_t SetThreadStackGuarantee(void *s) { (void)s; return 1; }\nvoid *SetUnhandledExceptionFilter(void *f) { return f; }\n\nstatic uint8_t g_fake_img[65536];\nstatic uintptr_t g_base_va = 0;\nstatic char g_out[16384];\nstatic size_t g_out_len = 0;\nstatic int g_mode = 0;\nstatic int g_clean_calls = 0;\nstatic int g_load_ex_calls = 0;\nstatic int g_gmh_dbg_calls = 0;\nstatic int g_mod_refs = 0;\nstatic int g_setopt_calls = 0;\nstatic int g_from_calls = 0;\nstatic int g_refresh_calls = 0;\nstatic int g_write_calls = 0;\nstatic int g_init_ok_args = 0;\nstatic int g_init_calls = 0;\nstatic int g_reent_done = 0;\nstatic int g_reent_from_calls = 0;\nstatic uint32_t g_cur_opt = 2u;\nstatic uint32_t g_applied_opt = 0u;\nstatic uint32_t g_gle = 0x1337u;\nstatic uint32_t g_rf_last[3] = { 0x4000u, 0x4080u, 0x7000u };\nstatic uint32_t g_rf_call[3] = { 0x4100u, 0x4160u, 0x7000u };\nstatic uint32_t g_rf_main[3] = { 0x4180u, 0x4200u, 0x7000u };\nstatic uint32_t g_rf_priv[3] = { 0x5040u, 0x5090u, 0x7000u };\nstatic uint32_t g_rf_chain[3] = { 0x6040u, 0x6080u, 0x7100u };\nstatic uint32_t g_rf_edge[3] = { 0x6200u, 0x6300u, 0x7000u };\n\nvoid *GetStdHandle(int32_t id) { return id == -12 ? (void *)(uintptr_t)2u : NULL; }\nint32_t WriteFile(void *h, const void *buf, int32_t len, int32_t *written, void *ov) {\n    (void)h; (void)ov;\n    g_write_calls++;\n    g_gle = 0x999u; /* clobber GLE to verify SetLastError restoration */\n    if (len > 0 && g_out_len + (size_t)len < sizeof(g_out)) {\n        memcpy(g_out + g_out_len, buf, (size_t)len);\n        g_out_len += (size_t)len;\n        g_out[g_out_len] = 0;\n    }\n    if (written) *written = len;\n    return 1;\n}\n\nuint16_t RtlCaptureStackBackTrace(int32_t skip, int32_t maxf, void **frames, void *hash) {\n    (void)skip; (void)maxf; (void)hash;\n    if (g_mode == 1) {\n        frames[0] = (void *)(g_base_va + 0x4010ULL); /* duplicate of seeded pc */\n        frames[1] = (void *)(uintptr_t)0ULL;         /* null frame filtered */\n        frames[2] = (void *)(g_base_va + 0x4129ULL);\n        frames[3] = (void *)(g_base_va + 0x4200ULL);\n        frames[4] = (void *)(g_base_va + 0x5050ULL);\n        frames[5] = (void *)(g_base_va + 0x6060ULL);\n        frames[6] = (void *)(g_base_va + 0x6210ULL); /* _bind9$$helper */\n        frames[7] = (void *)(g_base_va + 0x6240ULL); /* saddr > fpc */\n        frames[8] = (void *)(g_base_va + 0x6380ULL); /* >4MiB disp without pdata */\n        frames[9] = (void *)(uintptr_t)0x7FFF00001234ULL;\n        return 10;\n    }\n    if (g_mode == 7) {\n        for (int i = 0; i < 20; i++) frames[i] = (void *)(g_base_va + 0x62C0ULL);\n        return 20;\n    }\n    if (g_mode == 11) { g_gle = 0x777u; return 0; }\n    frames[0] = (void *)(g_base_va + 0x4129ULL);\n    return 1;\n}\n\nvoid *RtlLookupFunctionEntry(uint64_t pc, uint64_t *base, void *hist) {\n    (void)hist;\n    if (pc >= g_base_va && pc < g_base_va + 0x10000ULL) {\n        *base = (uint64_t)g_base_va;\n        if (pc >= g_base_va + 0x4000ULL && pc < g_base_va + 0x4080ULL) return g_rf_last;\n        if (pc >= g_base_va + 0x4100ULL && pc < g_base_va + 0x4160ULL) return g_rf_call;\n        if (pc >= g_base_va + 0x4180ULL && pc < g_base_va + 0x4200ULL) return g_rf_main;\n        if (pc >= g_base_va + 0x5040ULL && pc < g_base_va + 0x5090ULL) return g_rf_priv;\n        if (pc >= g_base_va + 0x6040ULL && pc < g_base_va + 0x6080ULL) return g_rf_chain;\n        if (pc >= g_base_va + 0x6200ULL && pc < g_base_va + 0x6300ULL) return g_rf_edge;\n    }\n    *base = 0;\n    return NULL;\n}\n\nstatic uint32_t mock_getopt(void) { return g_cur_opt; }\nstatic uint32_t mock_setopt(uint32_t o) {\n    g_setopt_calls++;\n    g_cur_opt = o;\n    if (o != 2u) g_applied_opt = o;\n    return g_cur_opt;\n}\nstatic int32_t mock_init(void *hp, const char *p, int32_t inv) {\n    g_init_calls++;\n    g_init_ok_args = (hp == (void *)(uintptr_t)0xCAFEu && p == NULL && inv == 0);\n    if (g_mode == 3) { g_gle = 87u; return 0; }\n    if (g_mode == 4) { g_gle = 8u; return 0; }\n    g_gle = 42u;\n    return 1;\n}\nstatic int32_t mock_refresh(void *hp) {\n    g_refresh_calls++;\n    return hp == (void *)(uintptr_t)0xCAFEu ? 1 : 0;\n}\nstatic int32_t mock_clean(void *hp) { (void)hp; g_clean_calls++; return 1; }\nuint32_t GetLastError(void) { return g_gle; }\nvoid SetLastError(uint32_t e) { g_gle = e; }\n\nstatic int32_t mock_from_addr(void *hp, uint64_t addr, uint64_t *disp, uint8_t *sym) {\n    (void)hp;\n    g_from_calls++;\n    if (g_mode == 9) {\n        g_reent_from_calls++;\n        if (!g_reent_done) {\n            g_reent_done = 1;\n            __blood_unwind_write(0, 0, 0, 0, 0, 0);\n        }\n    }\n    uint32_t sz = 0, maxn = 0;\n    memcpy(&sz, sym + 0, 4);\n    memcpy(&maxn, sym + 80, 4);\n    if (sz != 88u || maxn < 256u) return 0;\n    char long_buf[320];\n    const char *name = NULL;\n    uint64_t saddr = 0;\n    if (addr >= g_base_va + 0x4000ULL && addr < g_base_va + 0x4080ULL) {\n        saddr = (uint64_t)(g_base_va + 0x4000ULL);\n        name = \"blood$$repro_repro.last_index$$be3250d6bc7ae4966f4769016719c016\";\n    } else if (addr >= g_base_va + 0x4100ULL && addr < g_base_va + 0x4160ULL) {\n        saddr = (uint64_t)(g_base_va + 0x4100ULL);\n        name = \"_blood$$repro_repro.caller$$clos0$$0a813676ae29a7d1489b75e7d775ade0\";\n    } else if (addr >= g_base_va + 0x4180ULL && addr < g_base_va + 0x4200ULL) {\n        saddr = (uint64_t)(g_base_va + 0x4180ULL);\n        name = \"blood$$repro_repro.main$$28c2de6b47176650c253ea4f7a5c335b\";\n    } else if (addr >= g_base_va + 0x4200ULL && addr < g_base_va + 0x4280ULL) {\n        saddr = (uint64_t)(g_base_va + 0x4200ULL);\n        name = \"next_adjacent_fn\";\n    } else if (addr >= g_base_va + 0x5000ULL && addr < g_base_va + 0x5090ULL) {\n        saddr = (uint64_t)(g_base_va + 0x5000ULL);\n        name = \"main\";\n    } else if (addr >= g_base_va + 0x6000ULL && addr < g_base_va + 0x6080ULL) {\n        saddr = (uint64_t)(g_base_va + 0x6000ULL);\n        name = \"blood$$repro_repro.chained_cold$$11223344556677889900aabbccddeeff\";\n    } else if (addr >= g_base_va + 0x6200ULL && addr < g_base_va + 0x6220ULL) {\n        saddr = (uint64_t)(g_base_va + 0x6200ULL);\n        name = \"_bind9$$helper\";\n    } else if (addr >= g_base_va + 0x6230ULL && addr < g_base_va + 0x6250ULL) {\n        saddr = (uint64_t)(g_base_va + 0x6260ULL); /* above fpc */\n        name = \"bad_above_pc\";\n    } else if (addr >= g_base_va + 0x6370ULL && addr < g_base_va + 0x6390ULL) {\n        saddr = (uint64_t)(g_base_va + 0x6380ULL) - 0x400000ULL; /* exactly 4 MiB away */\n        name = \"bad_far_sym\";\n    } else if (addr >= g_base_va + 0x62B0ULL && addr < g_base_va + 0x62D0ULL) {\n        saddr = (uint64_t)(g_base_va + 0x6200ULL);\n        memcpy(long_buf, \"blood$$\", 6);\n        memset(long_buf + 6, 'a', 270);\n        memcpy(long_buf + 276, \"$$deadbeef\", 10);\n        long_buf[286] = 0;\n        name = long_buf;\n    } else {\n        return 0;\n    }\n    uint32_t nlen = (uint32_t)strlen(name);\n    memcpy(sym + 56, &saddr, 8);\n    memcpy(sym + 76, &nlen, 4);\n    memcpy(sym + 84, name, nlen + 1);\n    if (disp) *disp = addr - saddr;\n    return 1;\n}\n\nvoid *LoadLibraryExA(const char *name, void *res, int32_t flags) {\n    g_load_ex_calls++;\n    if (g_mode == 2 || g_mode == 5 || g_mode == 51 || g_mode == 52) return NULL;\n    if (res != NULL || flags != 2048) return NULL;\n    if (strcmp(name, \"dbghelp.dll\") == 0) { g_mod_refs++; return (void *)(uintptr_t)0xDB60u; }\n    return NULL;\n}\nint32_t FreeLibrary(void *h) {\n    if (h == (void *)(uintptr_t)0xDB60u) { g_mod_refs--; return 1; }\n    return 0;\n}\nvoid *GetProcAddress(void *h, const char *name) {\n    if (h != (void *)(uintptr_t)0xDB60u) return NULL;\n    if (strcmp(name, \"SymGetOptions\") == 0) return g_mode == 10 ? NULL : (void *)(uintptr_t)&mock_getopt;\n    if (strcmp(name, \"SymSetOptions\") == 0) return (void *)(uintptr_t)&mock_setopt;\n    if (strcmp(name, \"SymInitialize\") == 0) return (void *)(uintptr_t)&mock_init;\n    if (strcmp(name, \"SymRefreshModuleList\") == 0) return (void *)(uintptr_t)&mock_refresh;\n    if (strcmp(name, \"SymCleanup\") == 0) return (void *)(uintptr_t)&mock_clean;\n    if (strcmp(name, \"SymFromAddr\") == 0) return (void *)(uintptr_t)&mock_from_addr;\n    return NULL;\n}\nint32_t GetModuleHandleExA(int32_t flags, const void *addr, void **out_mod) {\n    if (flags == 0) {\n        g_gmh_dbg_calls++;\n        if (g_mode == 3 && strcmp((const char *)addr, \"dbghelp.dll\") == 0) {\n            g_mod_refs++;\n            *out_mod = (void *)(uintptr_t)0xDB60u;\n            return 1;\n        }\n        *out_mod = NULL;\n        return 0;\n    }\n    uintptr_t a = (uintptr_t)addr;\n    if (flags == 6 && a >= g_base_va && a < g_base_va + 0x10000ULL) {\n        *out_mod = (void *)g_base_va;\n        return 1;\n    }\n    *out_mod = NULL;\n    return 0;\n}\nint32_t GetModuleFileNameA(void *mod, char *buf, int32_t cap) {\n    if (mod != (void *)g_base_va) return 0;\n    if (g_mode == 5) return 0;\n    if (g_mode == 51) return cap;\n    if (g_mode == 52 && cap > 160) {\n        buf[0] = 'C'; buf[1] = ':'; buf[2] = '\\\\';\n        memset(buf + 3, 'm', 140);\n        buf[143] = 0;\n        return 143;\n    }\n    if (cap > 32) {\n        const char *p = \"C:\\\\work\\\\out\\\\repro.exe\";\n        int32_t n = (int32_t)strlen(p);\n        memcpy(buf, p, (size_t)n + 1);\n        return n;\n    }\n    return 0;\n}\n\nint main(void) {\n    g_base_va = (uintptr_t)&g_fake_img[0];\n    memset(g_fake_img, 0, sizeof(g_fake_img));\n    g_fake_img[0x7100] = 0x20u; /* UNW_FLAG_CHAININFO on g_rf_chain */\n    char want_hex[128];\n    snprintf(want_hex, sizeof(want_hex), \"  #0 0x%llx+0x4129 (0x%llx)\\n\", (unsigned long long)g_base_va, (unsigned long long)(g_base_va + 0x4129ULL));\n    g_mode = 1; g_out_len = 0; g_clean_calls = 0; g_load_ex_calls = 0; g_refresh_calls = 0; g_applied_opt = 0; g_cur_opt = 2u; g_gle = 0x1337u; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, (int64_t)(g_base_va + 0x4010ULL), 0, 0, 0);\n    printf(\"M1_CLEAN=%d LOADEX=%d REF=%d INITOK=%d APPOPT=%u RESTOPT=%u REFS=%d GLE=%x\\n%s\", g_clean_calls, g_load_ex_calls, g_refresh_calls, g_init_ok_args, g_applied_opt, g_cur_opt, g_mod_refs, g_gle, g_out);\n    g_mode = 2; g_out_len = 0; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M2_STRIP REFS=%d\\n%s\", g_mod_refs, g_out);\n    g_mode = 3; g_out_len = 0; g_init_calls = 0; g_clean_calls = 0; g_load_ex_calls = 0; g_setopt_calls = 0; g_from_calls = 0; g_cur_opt = 2u; g_gle = 0x1337u; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M3_INIT=%d CLEAN=%d LOADEX=%d SETOPT=%d FROM=%d RESTOPT=%u REFS=%d GLE=%x\\n%s\", g_init_calls, g_clean_calls, g_load_ex_calls, g_setopt_calls, g_from_calls, g_cur_opt, g_mod_refs, g_gle, g_out);\n    g_mode = 4; g_out_len = 0; g_clean_calls = 0; g_setopt_calls = 0; g_cur_opt = 2u; g_gle = 0x1337u; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M4_CLEAN=%d SETOPT=%d RESTOPT=%u REFS=%d GLE=%x\\n%s\", g_clean_calls, g_setopt_calls, g_cur_opt, g_mod_refs, g_gle, g_out);\n    g_mode = 5; g_out_len = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M5_HEX0_EXACT=%d\\n\", strstr(g_out, want_hex) != NULL ? 1 : 0);\n    g_mode = 51; g_out_len = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M51_HEXTRUNC_EXACT=%d\\n\", strstr(g_out, want_hex) != NULL ? 1 : 0);\n    g_mode = 52; g_out_len = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M52_MODCLAMP\\n%s\", g_out);\n    g_mode = 6; g_out_len = 0; g_gmh_dbg_calls = 0; g_load_ex_calls = 0; g_mod_refs = 0;\n    __blood_unwind_write(-1073741571, 0, 0, 0, 0, 0);\n    printf(\"M6_OVF_DBG=%d REFS=%d\\n%s\", g_gmh_dbg_calls + g_load_ex_calls, g_mod_refs, g_out);\n    g_mode = 7; g_out_len = 0; g_write_calls = 0; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M7_WRITES=%d REFS=%d\\n%s\", g_write_calls, g_mod_refs, g_out);\n    g_mode = 9; g_out_len = 0; g_reent_done = 0; g_reent_from_calls = 0; g_clean_calls = 0; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M9_REENT_FROM=%d CLEAN=%d REFS=%d\\n%s\", g_reent_from_calls, g_clean_calls, g_mod_refs, g_out);\n    g_mode = 10; g_out_len = 0; g_setopt_calls = 0; g_clean_calls = 0; g_cur_opt = 7u; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M10_PARTIAL SETOPT=%d CUR=%u CLEAN=%d REFS=%d\\n%s\", g_setopt_calls, g_cur_opt, g_clean_calls, g_mod_refs, g_out);\n    g_mode = 11; g_out_len = 0; g_gle = 0x1337u; g_mod_refs = 0;\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"M11_EMPTY LEN=%zu REFS=%d GLE=%x\\n\", g_out_len, g_mod_refs, g_gle);\n    setenv(\"BLOOD_BACKTRACE\", \"0\", 1);\n    __blood_rt_init();\n    g_mode = 1; g_out_len = 0;\n    __blood_unwind_write(0, 0, (int64_t)(g_base_va + 0x4010ULL), 0, 0, 0);\n    printf(\"M8_OFF_LEN=%zu\\n\", g_out_len);\n    return 0;\n}\n"
+            std.sys.write_text(ir_path, win_ir)?
+            std.sys.write_text(c_path, mock_c)?
+            let bld = win_crash_run_cmd([cc.clone(), "-Wno-override-module", "-O2", ir_path, c_path, "-o", bin_path.clone()], .None)?
+            assert bld.status is .Code { code: 0 }
+            let ran = win_crash_run_cmd([bin_path], .Some("1"))?
+            assert ran.status is .Code { code: 0 }
+            assert ran.stdout.contains("M1_CLEAN=1 LOADEX=1 REF=1 INITOK=1 APPOPT=524804 RESTOPT=2 REFS=0 GLE=1337\nbacktrace:\n  #0 repro_repro.last_index + 0x10 (0x")
+            assert ran.stdout.contains("  #1 repro_repro.caller$$clos0 + 0x29 (0x")
+            assert ran.stdout.contains("  #2 repro_repro.main + 0x80 (0x")
+            assert !ran.stdout.contains("next_adjacent_fn")
+            assert ran.stdout.contains("  #3 repro.exe+0x5050 (0x")
+            assert !ran.stdout.contains("  #3 main")
+            assert ran.stdout.contains("  #4 repro_repro.chained_cold + 0x60 (0x")
+            assert ran.stdout.contains("  #5 _bind9$$helper + 0x10 (0x")
+            assert ran.stdout.contains("  #6 repro.exe+0x6240 (0x")
+            assert !ran.stdout.contains("bad_above_pc")
+            assert ran.stdout.contains("  #7 repro.exe+0x6380 (0x")
+            assert !ran.stdout.contains("bad_far_sym")
+            assert ran.stdout.contains("  #8 0x7fff00001234\n")
+            assert ran.stdout.contains("M2_STRIP REFS=0\nbacktrace:\n  #0 repro.exe+0x4129 (0x")
+            assert ran.stdout.contains("M3_INIT=0 CLEAN=0 LOADEX=0 SETOPT=0 FROM=0 RESTOPT=2 REFS=0 GLE=1337\nbacktrace:\n  #0 repro.exe+0x4129 (0x")
+            assert ran.stdout.contains("M4_CLEAN=0 SETOPT=0 RESTOPT=2 REFS=0 GLE=1337\nbacktrace:\n  #0 repro.exe+0x4129 (0x")
+            assert ran.stdout.contains("M5_HEX0_EXACT=1\n")
+            assert ran.stdout.contains("M51_HEXTRUNC_EXACT=1\n")
+            let m128 = std.text.repeat("m", 128)
+            assert ran.stdout.contains("M52_MODCLAMP\nbacktrace:\n  #0 $m128+0x4129 (0x")
+            assert !ran.stdout.contains("${m128}m+0x4129")
+            assert ran.stdout.contains("M6_OVF_DBG=0 REFS=0\nbacktrace:\n  #0 repro.exe+0x4129 (0x")
+            let a256 = std.text.repeat("a", 256)
+            assert !ran.stdout.contains("M7_WRITES=1 ") && !ran.stdout.contains("M7_WRITES=0 ")
+            assert ran.stdout.contains(" REFS=0\nbacktrace:\n  #0 $a256 + 0xc0 (0x")
+            assert !ran.stdout.contains("${a256}a")
+            assert ran.stdout.contains("  #19 $a256 + 0xc0 (0x")
+            assert ran.stdout.contains("M9_REENT_FROM=1 CLEAN=1 REFS=0\nbacktrace:\n  #0 repro.exe+0x4129 (0x")
+            assert ran.stdout.contains("M10_PARTIAL SETOPT=0 CUR=7 CLEAN=1 REFS=0\nbacktrace:\n  #0 repro_repro.caller$$clos0 + 0x29 (0x")
+            assert ran.stdout.contains("M11_EMPTY LEN=0 REFS=0 GLE=1337\n")
+            assert ran.stdout.contains("M8_OFF_LEN=0\n")
+
+            // 4. Behavioral verification of ARM64 Windows .pdata Flag decoding (Flag 1 packed prolog vs Flag 0/2/3).
+            let arm_ir: str = "target triple = \"$host_triple\"\n"
+            push_crash_unwind_runtime(mut arm_ir, "", .Aarch64Windows, true, .HostExport, .Executable)
+            arm_ir.push("attributes #0 = { nounwind }\n")
+            let arm_ir_path = td.join("win_unw_arm64.ll")?
+            let arm_c_path = td.join("mock_win_arm64.c")?
+            let arm_bin_path = td.join("mock_win_arm64_bin")?
+            let arm_c: str = "#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\n\nextern void __blood_unwind_write(int32_t signo, int64_t addr, int64_t pc, int64_t fp, int64_t sp, int64_t leaf);\nvoid blood_restore_abnormal_exit_async(void) {}\nvoid *GetCurrentProcess(void) { return (void *)(uintptr_t)0xCAFEu; }\nint32_t TerminateProcess(void *h, int32_t c) { (void)h; (void)c; return 1; }\nint32_t SetThreadStackGuarantee(void *s) { (void)s; return 1; }\nvoid *SetUnhandledExceptionFilter(void *f) { return f; }\nuint32_t GetLastError(void) { return 0u; }\nvoid SetLastError(uint32_t e) { (void)e; }\n\nstatic uint8_t g_img[65536];\nstatic uintptr_t g_base = 0;\nstatic char g_out[4096];\nstatic size_t g_out_len = 0;\nstatic int g_refs = 0;\n/* 8-byte ARM64 IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY: { BeginAddress, UnwindData(low 2 bits = Flag) } */\nstatic uint32_t g_rf_f1[2] = { 0x5040u, 0x00001001u }; /* Flag 1: packed with prolog -> fn_start enforced */\nstatic uint32_t g_rf_f2[2] = { 0x6040u, 0x00001002u }; /* Flag 2: packed fragment -> fn_start = 0 */\nstatic uint32_t g_rf_f3[2] = { 0x6140u, 0x00001003u }; /* Flag 3: link/jump island -> fn_start = 0 */\nstatic uint32_t g_rf_f0[2] = { 0x6240u, 0x00007000u }; /* Flag 0: .xdata record -> fn_start = 0 */\n\nvoid *GetStdHandle(int32_t id) { return id == -12 ? (void *)(uintptr_t)2u : NULL; }\nint32_t WriteFile(void *h, const void *buf, int32_t len, int32_t *written, void *ov) {\n    (void)h; (void)ov;\n    if (len > 0 && g_out_len + (size_t)len < sizeof(g_out)) {\n        memcpy(g_out + g_out_len, buf, (size_t)len);\n        g_out_len += (size_t)len; g_out[g_out_len] = 0;\n    }\n    if (written) *written = len;\n    return 1;\n}\nuint16_t RtlCaptureStackBackTrace(int32_t skip, int32_t maxf, void **frames, void *hash) {\n    (void)skip; (void)maxf; (void)hash;\n    frames[0] = (void *)(g_base + 0x5050ULL);\n    frames[1] = (void *)(g_base + 0x6060ULL);\n    frames[2] = (void *)(g_base + 0x6160ULL);\n    frames[3] = (void *)(g_base + 0x6260ULL);\n    return 4;\n}\nvoid *RtlLookupFunctionEntry(uint64_t pc, uint64_t *base, void *hist) {\n    (void)hist;\n    *base = (uint64_t)g_base;\n    if (pc >= g_base + 0x5040ULL && pc < g_base + 0x5080ULL) return g_rf_f1;\n    if (pc >= g_base + 0x6040ULL && pc < g_base + 0x6080ULL) return g_rf_f2;\n    if (pc >= g_base + 0x6140ULL && pc < g_base + 0x6180ULL) return g_rf_f3;\n    if (pc >= g_base + 0x6240ULL && pc < g_base + 0x6280ULL) return g_rf_f0;\n    *base = 0;\n    return NULL;\n}\nstatic uint32_t mock_getopt(void) { return 0u; }\nstatic uint32_t mock_setopt(uint32_t o) { return o; }\nstatic int32_t mock_init(void *hp, const char *p, int32_t inv) { (void)hp; (void)p; (void)inv; return 1; }\nstatic int32_t mock_refresh(void *hp) { (void)hp; return 1; }\nstatic int32_t mock_clean(void *hp) { (void)hp; return 1; }\nstatic int32_t mock_from_addr(void *hp, uint64_t addr, uint64_t *disp, uint8_t *sym) {\n    (void)hp;\n    const char *name = NULL;\n    uint64_t saddr = 0;\n    if (addr >= g_base + 0x5000ULL && addr < g_base + 0x5080ULL) {\n        saddr = (uint64_t)(g_base + 0x5000ULL); name = \"spilled_prev\";\n    } else if (addr >= g_base + 0x6000ULL && addr < g_base + 0x6080ULL) {\n        saddr = (uint64_t)(g_base + 0x6000ULL); name = \"blood$$repro.arm_frag_parent$$11223344\";\n    } else if (addr >= g_base + 0x6100ULL && addr < g_base + 0x6180ULL) {\n        saddr = (uint64_t)(g_base + 0x6100ULL); name = \"blood$$repro.arm_link_parent$$11223344\";\n    } else if (addr >= g_base + 0x6200ULL && addr < g_base + 0x6280ULL) {\n        saddr = (uint64_t)(g_base + 0x6200ULL); name = \"blood$$repro.arm_xdata_parent$$11223344\";\n    } else return 0;\n    uint32_t nlen = (uint32_t)strlen(name);\n    memcpy(sym + 56, &saddr, 8); memcpy(sym + 76, &nlen, 4); memcpy(sym + 84, name, nlen + 1);\n    if (disp) *disp = addr - saddr;\n    return 1;\n}\nvoid *LoadLibraryExA(const char *n, void *r, int32_t f) { if (r == NULL && f == 2048 && strcmp(n, \"dbghelp.dll\") == 0) { g_refs++; return (void *)(uintptr_t)0xDB60u; } return NULL; }\nint32_t FreeLibrary(void *h) { if (h == (void *)(uintptr_t)0xDB60u) { g_refs--; return 1; } return 0; }\nvoid *GetProcAddress(void *h, const char *name) {\n    if (h != (void *)(uintptr_t)0xDB60u) return NULL;\n    if (strcmp(name, \"SymGetOptions\") == 0) return (void *)(uintptr_t)&mock_getopt;\n    if (strcmp(name, \"SymSetOptions\") == 0) return (void *)(uintptr_t)&mock_setopt;\n    if (strcmp(name, \"SymInitialize\") == 0) return (void *)(uintptr_t)&mock_init;\n    if (strcmp(name, \"SymRefreshModuleList\") == 0) return (void *)(uintptr_t)&mock_refresh;\n    if (strcmp(name, \"SymCleanup\") == 0) return (void *)(uintptr_t)&mock_clean;\n    if (strcmp(name, \"SymFromAddr\") == 0) return (void *)(uintptr_t)&mock_from_addr;\n    return NULL;\n}\nint32_t GetModuleHandleExA(int32_t flags, const void *addr, void **out_mod) {\n    if (flags == 0) { *out_mod = NULL; return 0; }\n    uintptr_t a = (uintptr_t)addr;\n    if (flags == 6 && a >= g_base && a < g_base + 0x10000ULL) { *out_mod = (void *)g_base; return 1; }\n    *out_mod = NULL; return 0;\n}\nint32_t GetModuleFileNameA(void *mod, char *buf, int32_t cap) {\n    if (mod == (void *)g_base && cap > 32) {\n        const char *p = \"C:\\\\work\\\\arm64.exe\";\n        int32_t n = (int32_t)strlen(p);\n        memcpy(buf, p, (size_t)n + 1);\n        return n;\n    }\n    return 0;\n}\nint main(void) {\n    g_base = (uintptr_t)&g_img[0];\n    __blood_unwind_write(0, 0, 0, 0, 0, 0);\n    printf(\"ARM_REFS=%d\\n%s\", g_refs, g_out);\n    return 0;\n}\n"
+            std.sys.write_text(arm_ir_path, arm_ir)?
+            std.sys.write_text(arm_c_path, arm_c)?
+            let abld = win_crash_run_cmd([cc, "-Wno-override-module", "-O2", arm_ir_path, arm_c_path, "-o", arm_bin_path.clone()], .None)?
+            assert abld.status is .Code { code: 0 }
+            let aran = win_crash_run_cmd([arm_bin_path], .Some("1"))?
+            assert aran.status is .Code { code: 0 }
+            assert aran.stdout.contains("ARM_REFS=0\n")
+            assert aran.stdout.contains("  #0 arm64.exe+0x5050 (0x")
+            assert !aran.stdout.contains("spilled_prev")
+            assert aran.stdout.contains("  #1 repro.arm_frag_parent + 0x60 (0x")
+            assert aran.stdout.contains("  #2 repro.arm_link_parent + 0x60 (0x")
+            assert aran.stdout.contains("  #3 repro.arm_xdata_parent + 0x60 (0x")
         }
     }
 }
