@@ -5,21 +5,35 @@
 namespace fuzzy
 
 priv const ALL_MODES: [CaseMode; 3] = [.Smart, .Sensitive, .Insensitive]
+
 priv const ALL_FOLDS: [CaseFold; 2] = [.Fold, .Sensitive]
+
 priv const ALL_ANCHORS: [Anchor; 5] = [.Exact, .Boundary, .Prefix, .Suffix, .Whole]
+
 priv const ALL_GOALS: [MatchGoal; 2] = [.Score, .Exists]
+
 priv const EXPECTED_TIER_ORDER: [u64; 12] = [4, 9, 11, 3, 8, 10, 2, 7, 1, 6, 0, 5]
 
 priv struct ScoreOrder { priv needle: str, priv better: str, priv worse: str, priv mode: CaseMode }
+
 priv struct ScorePin { priv needle: str, priv hay: str, priv mode: CaseMode, priv score: Option<i64> }
+
 priv struct DelimPin { priv hay: str, priv score: i64 }
+
 priv struct FoldOfPin { priv mode: CaseMode, priv needle: str, priv want: CaseFold }
+
 @derive(Copy) priv struct SkipRankPin { priv byte: u8, priv fold: CaseFold, priv want: u8 }
+
 @derive(Copy) priv struct BadUtf8Pin { priv bytes: [u8; 4], priv len: u64 }
+
 priv struct TermPin { priv kind: TermKind, priv neg: bool, priv text: str }
+
 priv struct TokenPin { priv query: str, priv at: u64, priv want: Option<QueryToken> }
+
 priv struct AnchorPin { priv needle: str, priv line: str, priv fold: CaseFold, priv anchor: Anchor, priv score: Option<i64> }
+
 priv struct ExactAtPin { priv needle: str, priv line: str, priv mode: CaseMode, priv want: Option<u64> }
+
 priv struct BoundaryPin { priv needle: str, priv line: str, priv fold: CaseFold, priv score: Option<i64>, priv start: u64, priv end: u64 }
 
 // ── Shared builders and comparators ──────────────────────────────────────────────────────────────
@@ -349,22 +363,24 @@ priv fn assert_ascii_parity(mut m: Matcher, needle: [u8], hay: [u8], check: Pari
 priv fn brute_unicode(
     nr: [u32], nf: [u32], nw: [u64],
     hr: [u32], hf: [u32], hoff: [u64], hbon: [i64],
-    fold: bool, ni: u64, hi: u64, prev_h: u64, has_prev: bool, acc: i64,
+    cf: CaseFold, ni: u64, hi: u64, prev_h: Option<u64>, acc: i64,
 ) -> Option<i64> {
     if ni == nr.len() { return .Some(acc) }
+    let fold = cf is .Fold
     let best: Option<i64> = .None
     for c in hi..hr.len() {
         if hf[c] == nf[ni] {
             let base_s = unit_base_score(nw[ni], fold, hr[c] == nr[ni])
-            let step = if !has_prev {
-                hbon[c] + base_s
-            } else if c == prev_h + 1 {
-                BONUS_CONSECUTIVE + base_s
-            } else {
-                let gap = (hoff[c] - hoff[prev_h + 1]).to_i64()
-                hbon[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
+            let step = match prev_h {
+                .None => hbon[c] + base_s,
+                .Some(ph) => if c == ph + 1 {
+                    BONUS_CONSECUTIVE + base_s
+                } else {
+                    let gap = (hoff[c] - hoff[ph + 1]).to_i64()
+                    hbon[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
+                },
             }
-            if brute_unicode(nr, nf, nw, hr, hf, hoff, hbon, fold, ni + 1, c + 1, c, true, acc + step) is .Some(sub) {
+            if brute_unicode(nr, nf, nw, hr, hf, hoff, hbon, cf, ni + 1, c + 1, .Some(c), acc + step) is .Some(sub) {
                 best = match best {
                     .None => .Some(sub),
                     .Some(bv) => .Some(std.num.max(sub, bv)),
@@ -379,8 +395,9 @@ priv fn brute_unicode(
 priv fn ref_dp_unicode_units(
     nr: [u32], nf: [u32], nw: [u64],
     hr: [u32], hf: [u32], hoff: [u64], hbon: [i64],
-    fold: bool,
+    cf: CaseFold,
 ) -> Option<i64> {
+    let fold = cf is .Fold
     let n = nr.len()
     let w = hr.len()
     if n == 0 { return .Some(0) }
@@ -444,7 +461,7 @@ priv fn ref_dp_unicode(needle: [u8], hay: [u8], cf: CaseFold) -> Option<i64> {
         hbon.push(if hr.len() == 1 { boundary_bonus_utf8(hay, hi) } else { boundary_after_unit(hr[hr.len() - 2], u.code) })
         hi += u.len
     }
-    ref_dp_unicode_units(nr.view_of(), nf.view_of(), nw.view_of(), hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), fold)
+    ref_dp_unicode_units(nr.view_of(), nf.view_of(), nw.view_of(), hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), cf)
 }
 
 priv fn assert_unicode_parity(mut m: Matcher, needle: [u8], hay: [u8], brute_mode: BruteCheck) needs { std.r#test.Asserts } {
@@ -479,12 +496,12 @@ priv fn assert_unicode_parity(mut m: Matcher, needle: [u8], hay: [u8], brute_mod
     }
     let oracle = ref_dp_unicode_units(
         nr.view_of(), nf.view_of(), nw.view_of(),
-        hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), fold,
+        hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), cf,
     )
     if check_brute {
         assert oracle == brute_unicode(
             nr.view_of(), nf.view_of(), nw.view_of(),
-            hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), fold, 0, 0, 0, false, 0,
+            hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), cf, 0, 0, .None, 0,
         )
     }
     let so = m.score_only(needle, hay)
@@ -779,7 +796,7 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
     let q_alpha = "abcdABCD01/_-."
     for trial in 0..120u64 {
         let w = widths[trial % widths.len()]
-        let alpha = alphas[t.pick(3)]
+        let alpha = alphas[t.pick(alphas.len())]
         let hb = Vec.with_capacity<u8>(w)
         for _ in 0..w { hb.push(alpha.byte(t.pick(alpha.len()))) }
         let nl = 1 + t.pick(std.num.min(8, w))
@@ -1074,7 +1091,7 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
         } else {
             nl_units = t.pick(5)
             for _ in 0..nl_units {
-                for b in syms[t.pick(26)] { nb.push(b) }
+                for b in syms[t.pick(syms.len())] { nb.push(b) }
             }
         }
         let brute = hl <= 8 && nl_units <= 3
@@ -1861,7 +1878,7 @@ test "query tokenizer and parser round-trip and obey UTF-8 boundaries on seeded 
     for _ in 0..120u64 {
         let qb = std.bytes.Bytes.new()
         let parts = t.pick(20)
-        for _ in 0..parts { qb.push_str(raw_syms[t.pick(14)]) }
+        for _ in 0..parts { qb.push_str(raw_syms[t.pick(raw_syms.len())]) }
         let q = std.text.from_utf8_lossy(qb.view_of())
 
         // Tokenization invariants and agreement with parse_terms.
@@ -1923,12 +1940,12 @@ test "query tokenizer and parser round-trip and obey UTF-8 boundaries on seeded 
             if ti > 0 { wire.push_byte(if t.bool() { '\t' } else { ' ' }) }
             let word_b = std.bytes.Bytes.new()
             let wl = 1 + t.pick(6)
-            for _ in 0..wl { word_b.push_str(safe_syms[t.pick(9)]) }
+            for _ in 0..wl { word_b.push_str(safe_syms[t.pick(safe_syms.len())]) }
             // Keep trailing backslash clear of the following space separator in multi-term wire text.
             if word_b.view_of()[word_b.len() - 1] == '\\' { word_b.push_byte('x') }
             let word = std.text.from_utf8_lossy(word_b.view_of())
             let esc = std.text.replace(word, " ", "\\ ")
-            let kind = kinds[t.pick(6)]
+            let kind = kinds[t.pick(kinds.len())]
             let neg = t.bool()
             if neg { wire.push_byte('!') }
             let flip = neg || (mode is .Exact)
@@ -2560,7 +2577,7 @@ test "rank_lines matches the filter-score-sort model on seeded queries and corpo
     let prefixes: [str; 10] = ["", "'", "^", "!", "!'", "!^", "", "", "", ""]
 
     for _ in 0..60u64 {
-        let mode = ALL_MODES[t.pick(3)]
+        let mode = ALL_MODES[t.pick(ALL_MODES.len())]
         let qmode: QueryMode = if t.bool() { .Exact } else { .Fuzzy }
         let m = Matcher.new(mode)
         let nlines = t.pick(40)
@@ -2568,14 +2585,14 @@ test "rank_lines matches the filter-score-sort model on seeded queries and corpo
         for _ in 0..nlines {
             let lb = std.bytes.Bytes.new()
             let ll = t.pick(16)
-            for _ in 0..ll { lb.push_str(syms[t.pick(12)]) }
+            for _ in 0..ll { lb.push_str(syms[t.pick(syms.len())]) }
             lines.push(std.text.from_utf8_lossy(lb.view_of()))
         }
         let qb = std.bytes.Bytes.new()
         let nt = t.pick(5)
         for ti in 0..nt {
             if ti > 0 { qb.push_byte(' ') }
-            qb.push_str(prefixes[t.pick(10)])
+            qb.push_str(prefixes[t.pick(prefixes.len())])
             let word = std.bytes.Bytes.new()
             let wl = t.pick(4)
             for _ in 0..wl { word.push_str(syms[t.pick(10)]) }
@@ -2848,20 +2865,20 @@ test "scan_ascii_records matches the scalar reference on seeded inputs" (seed: u
     for _ in 0..80u64 {
         let tb = std.bytes.Bytes.new()
         let parts = t.pick(80)
-        for _ in 0..parts { tb.push_bytes(syms[t.pick(15)]) }
+        for _ in 0..parts { tb.push_bytes(syms[t.pick(syms.len())]) }
         let body_len = tb.len()
         if t.bool() { for _ in 0..64u64 { tb.push_byte('x') } }
         let tv = tb.view_of()
-        let seps: [u8; 3] = ['\n', 0u8, 'a']
-        let sep = seps[t.pick(3)]
+        let seps: [u8; 3] = ['\n', 0, 'a']
+        let sep = seps[t.pick(seps.len())]
         let pos0 = t.pick(body_len + 4)
         let stop0 = t.pick(tv.len() + 8)
         let nb = std.bytes.Bytes.new()
         let nl = t.pick(6)
         for _ in 0..nl { nb.push_bytes(syms[t.pick(13)]) }
         let nv = nb.view_of()
-        let fold = ALL_FOLDS[t.pick(2)]
-        let goal = ALL_GOALS[t.pick(2)]
+        let fold = ALL_FOLDS[t.pick(ALL_FOLDS.len())]
+        let goal = ALL_GOALS[t.pick(ALL_GOALS.len())]
         let max_hits = [0u64, 1, 2, 5][t.pick(4)]
         let skip_byte = 0u8
         let skip_flags = 0u8
