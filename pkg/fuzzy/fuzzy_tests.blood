@@ -278,7 +278,7 @@ priv fn assert_terms(label: str, query: str, mode: QueryMode, want: [Term]) need
 
 // ── Reference oracles ────────────────────────────────────────────────────────────────────────────
 
-/// Independent rescore of a returned ASCII byte-position embedding using the named weights.
+/// Rescores a returned ASCII byte-position embedding using the named weights (shares `boundary_bonus`).
 priv fn rescore_ascii(needle: [u8], hay: [u8], pos: [u64]) -> i64 {
     let total = 0i64
     for k in 0..pos.len() {
@@ -299,7 +299,7 @@ priv fn rescore_ascii(needle: [u8], hay: [u8], pos: [u64]) -> i64 {
     total
 }
 
-/// Exhaustive recursive oracle returning the true maximum ASCII embedding score for small inputs.
+/// Exhaustive recursive oracle returning the maximum ASCII embedding score for small inputs (shares `boundary_bonus` and `bytes_eq`).
 priv fn brute_ascii(needle: [u8], hay: [u8], cf: CaseFold, ni: u64, start: u64, prev: u64, acc: i64) -> Option<i64> {
     let fold = cf is .Fold
     if ni == needle.len() { return .Some(acc) }
@@ -340,7 +340,7 @@ priv enum ParityCheck { Exact, Internal }
 @derive(Copy)
 priv enum BruteCheck { WithBrute, OracleOnly }
 
-/// Independent scalar O(n * w) Gotoh DP for ASCII inputs, verified against `brute_ascii`.
+/// Scalar O(n * w) Gotoh DP for ASCII inputs (shares `boundary_bonus` and `bytes_eq`; verified against `brute_ascii`).
 priv fn ref_dp_ascii(needle: [u8], hay: [u8], cf: CaseFold) -> Option<i64> {
     let fold = cf is .Fold
     let n = needle.len()
@@ -386,9 +386,9 @@ priv fn ref_dp_ascii(needle: [u8], hay: [u8], cf: CaseFold) -> Option<i64> {
     if ans > REACH_CUT { .Some(ans) } else { .None }
 }
 
-/// Checks every ASCII scoring entry point (`score_only`, `score_only_folded`, `match_indices`,
-/// `match_indices_folded_into`, and `score_ascii_window` when `hay.len() < 64`). When `check` is
-/// `.Exact`, compares against `ref_dp_ascii`; otherwise enforces internal parity and rescore validity.
+/// Checks `score_only`, `score_only_folded`, `match_indices`, `match_indices_folded_into`, and
+/// `score_ascii_window` when `hay.len() < 64` (`score_ascii_from` is tested separately). When
+/// `check` is `.Exact`, compares against `ref_dp_ascii`; otherwise checks internal parity and rescore.
 priv fn assert_ascii_parity(mut m: Matcher, needle: [u8], hay: [u8], check: ParityCheck) needs { std.r#test.Asserts } {
     let has_upper = false
     for k in 0..needle.len() {
@@ -470,7 +470,7 @@ priv fn decode_unicode_units(bytes: [u8], cf: CaseFold) -> Vec<DecodedUnit> {
     units
 }
 
-/// Exhaustive scalar oracle over decoded UTF-8 units (used to cross-check `ref_dp_unicode`).
+/// Exhaustive scalar oracle over decoded UTF-8 units (shares `unit_base_score` and the helpers used by `decode_unicode_units`; cross-checks `ref_dp_unicode_units`).
 priv fn brute_unicode(
     nu: [DecodedUnit], hu: [DecodedUnit], cf: CaseFold, ni: u64, hi: u64, prev_h: Option<u64>, acc: i64,
 ) -> Option<i64> {
