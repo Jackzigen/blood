@@ -1104,10 +1104,11 @@ test "issue #1821: non-pkg package with unfolded Type.main and lowercase compani
         defer { std.os.remove_all(dir) ?? () }
         let root = "$dir/ws"
         let db = "$dir/db"
-        let lib_src = "namespace repro;\npub struct Page { pub code: u64, pub tag: str }\npub struct page { pub code: u64, pub tag: str }\npub struct Banner { pub tag: str }\npub struct Card { pub val: u64, pub tag: str }\npub trait HasMain { fn main(c: Self) -> u64; }\nimpl HasMain for Card { fn main(c: Card) -> u64 { c.val } }\npub service Layout { fn main() -> u64; }\npub fn Page.main(p: Page) -> u64 { p.code }\npub fn page.main(p: page) -> u64 { p.code }\npub fn Banner.main() -> u64 { 7u64 }\npub fn render(p: Page, lp: page, c: Card) -> u64 { p.main() + lp.main() + Banner.main() + c.main() + HasMain.main(c) }\npub fn use_layout() -> u64 needs { Layout } { Layout.main() }\npub fn lib_export(p: Page, lp: page, c: Card) -> u64 { render(p, lp, c) }\n"
-        // Unfolded `(ns: "repro.Unfolded", label: "main")` alongside folded lowercase companion `page.main`.
-        let unfolded_src = "namespace repro.Unfolded;\npub fn main() -> u64 { 9u64 }\n"
-        let tests_src = "namespace repro;\ntest \"calls lib_export\" { let _ = lib_export(Page { code: 1u64, tag: \"a\" }, page { code: 2u64, tag: \"b\" }, Card { val: 3u64, tag: \"c\" }) }\n"
+        let lib_src = "namespace repro;\npub struct Page { pub code: u64, pub tag: str }\npub struct page { pub code: u64, pub tag: str }\npub struct Banner { pub tag: str }\npub struct Card { pub val: u64, pub tag: str }\npub trait HasMain { fn main(c: Self) -> u64; }\nimpl HasMain for Card { fn main(c: Card) -> u64 { c.val } }\npub service Layout { fn main() -> u64; }\npub fn Page.main(p: Page) -> u64 { p.code }\npub fn page.main(p: page) -> u64 { p.code }\npub fn Banner.main() -> u64 { 7 }\npub fn render(p: Page, lp: page, c: Card) -> u64 { p.main() + lp.main() + Banner.main() + c.main() + HasMain.main(c) }\npub fn use_layout() -> u64 needs { Layout } { Layout.main() }\npub fn lib_export(p: Page, lp: page, c: Card) -> u64 { render(p, lp, c) }\n"
+        // Unfolded `(ns: "repro.Unfolded", label: "main")` calls `lib_export` so reverting
+        // `graph.blood`'s entry-seed check alone would falsely wire `lib_export` once `repro.main` exists.
+        let unfolded_src = "namespace repro.Unfolded;\npub fn main() -> u64 { repro.lib_export(repro.Page { code: 1, tag: \"a\" }, repro.page { code: 2, tag: \"b\" }, repro.Card { val: 3, tag: \"c\" }) }\n"
+        let tests_src = "namespace repro;\ntest \"calls lib_export\" { let _ = lib_export(Page { code: 1, tag: \"a\" }, page { code: 2, tag: \"b\" }, Card { val: 3, tag: \"c\" }) }\n"
         b2b_put(root, "workspace.blood", "Workspace { members: [\"std\", \"apps/repro\"] }\n")
         b2b_put(root, "std/package.blood", "Package { name: \"std\", trust: .Std }\n")
         b2b_put(root, "std/lib.blood", "namespace std;\n")
@@ -1118,16 +1119,16 @@ test "issue #1821: non-pkg package with unfolded Type.main and lowercase compani
         let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 7, b: 2, c: 9, d: 81 }, "")?
 
         let ck = b2b_check(root, db, id)
-        assert ck.code == 0u8
+        assert ck.code == 0
 
         // Placed under `apps/` (outside `uw_is_library_file`) with `lib_export` in `Wiring.TestOnly`:
         // neither unfolded `(ns: "repro.Unfolded", label: "main")` nor folded lowercase companion
         // `(ns: "repro", label: "page.main")` classifies `apps/repro` as binary, so `unwired_export` does not fire.
         let lint_out = b2b_lint(root, b2b_inv(db, .Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
-        assert lint_out.code == 0u8 && !lint_out.text.contains("unwired_export")
+        assert lint_out.code == 0 && !lint_out.text.contains("unwired_export")
         // Symbol target forces full-graph wiring (`lint_k2_pkg_kinds` + `lint_k2_graph_and_wiring`).
         let sym_out = b2b_lint(root, b2b_inv(db, .Lint { targets: ["repro.lib_export"], fix: .None }), id)
-        assert sym_out.code == 0u8 && !sym_out.text.contains("unwired_export")
+        assert sym_out.code == 0 && !sym_out.text.contains("unwired_export")
 
         let sys = blood.drive_core.system_disk()
         let resolved = cli_resolve_build_cmd(mut sys, .Build { entry: "", out: "" }, "$root/apps/repro")
@@ -1137,9 +1138,9 @@ test "issue #1821: non-pkg package with unfolded Type.main and lowercase compani
         }
 
         // Positive control: a real namespace-root `repro.main` classifies `apps/repro` as binary
-        // and fires `unwired_export` on test-only `lib_export`, proving the setup above was active.
-        b2b_put(root, "apps/repro/entry.blood", "namespace repro;\npub fn main() -> u64 { 0u64 }\n")
+        // and still fires `unwired_export` on `lib_export` (proving `Unfolded.main` is no entry seed).
+        b2b_put(root, "apps/repro/entry.blood", "namespace repro;\npub fn main() -> u64 { 0 }\n")
         let bin_lint = b2b_lint(root, b2b_inv(db, .Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
-        assert bin_lint.code == 1u8 && bin_lint.text.contains("unwired_export") && bin_lint.text.contains("lib_export")
+        assert bin_lint.code == 1 && bin_lint.text.contains("unwired_export") && bin_lint.text.contains("lib_export")
     }
 }
