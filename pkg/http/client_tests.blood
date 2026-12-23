@@ -368,13 +368,15 @@ test "format_request_head enforces strict IPv6/reg-name hosts and origin-form ta
     assert http.format_request_head(http.Method.Get, v4m, "*/*", "", 0, true)?.contains("Host: [::ffff:192.0.2.1]\r\n")
 }
 
-test "parse_reply_head refuses Content-Length and Transfer-Encoding on 1xx and 204 responses" {
+test "parse_reply_head tolerates Content-Length: 0 on 204 replies and refuses every other framing there" {
     let bad_replies: Vec<str> = [
         "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 101 Switching Protocols\r\nContent-Length: 5\r\n\r\n",
         "HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: chunked\r\n\r\n",
-        "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\nhello",
         "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
+        "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\nhello",
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nX-Fold: a\r\n b\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nX-Bare: a\nContent-Length: 0\r\n\r\n",
@@ -382,11 +384,19 @@ test "parse_reply_head refuses Content-Length and Transfer-Encoding on 1xx and 2
     for raw in bad_replies {
         assert reply_bad(raw)
     }
-    // 304 Not Modified and HEAD 200 may advertise Content-Length while carrying no body.
-    // RFC 9110 §8.6 forbids Content-Length on 204, even a purported zero.
-    assert reply_bad("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+    // RFC 9112 §6.3: a recipient ends a 204 at the first empty line after the header fields.
+    // Real servers do send `204 + Content-Length: 0` (forbidden for senders by RFC 9110 §8.6),
+    // and refusing it makes callers retry an already-delivered request, so that one shape is
+    // tolerated and ends up `BodyFraming.Empty` like a bare 204 — the same ending rule a 304
+    // with `Content-Length: 42` already gets. Any other framing on a 204, and any framing on a
+    // 1xx reply (the WebSocket upgrade path relies on that), stays refused; 205 keeps its
+    // non-zero-length refusal (§9.9); and the sender-side guard that keeps our own servers
+    // from ever sending framing on a 204 lives in the server wire path, untouched.
+    let r_204_cl0: http.Reply = reply_of("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n", false)?
+    assert r_204_cl0.status == 204 && r_204_cl0.body.len() == 0
     assert reply_of("HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", false)?.status == 304
     assert reply_of("HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n", true)?.status == 200
+    assert reply_bad("HTTP/1.1 205 Reset Content\r\nContent-Length: 5\r\n\r\n")
 }
 
 test "format_request_head and request_text_accept refuse CR/LF/NUL/DEL injection in accept and headers" {
