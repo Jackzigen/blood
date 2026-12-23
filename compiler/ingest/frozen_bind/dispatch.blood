@@ -441,113 +441,22 @@ priv fn fb_provider_site(parsed: Option<blood.Surface>, site: blood.Site) -> boo
     false
 }
 
-priv struct FbFrozenFileOnly {
-    ready: bool = false
-    privs: Map<CatalogName, Vec<(str, Lineage)>> = Map.new()
-}
-
-/// Decode `Private` entries in `ix.frozen.keys` that `freeze_names` omitted from `ix.frozen.privs`
-/// (its `file_only` set), grouped by `CatalogName` in the same ascending `(unit_path, lineage)`
-/// order as `ix.frozen.privs`. Returns an empty map if either frozen slab is malformed so callers
-/// fail closed without inventing visibility diagnostics or changing the packed `FrozenNames` layout.
-priv fn fb_build_frozen_file_only(ix: NameIndex) -> Map<CatalogName, Vec<(str, Lineage)>> {
-    let out: Map<CatalogName, Vec<(str, Lineage)>> = Map.new()
-    if ix.frozen.keys.slots.len() == 0u64 { return out }
-    let .Some(priv_entries) = ix.frozen.privs.entries() else { return out }
-    let .Some(key_entries) = ix.frozen.keys.entries() else { return out }
-    let in_privs: Set<BindKey> = Set.with_capacity<BindKey>(priv_entries.len())
-    for (ck, owners) in priv_entries {
-        for (unit_path, _) in owners {
-            let _ = in_privs.insert(BindKey.Item {
-                scope: VisScope.Private { unit_path: unit_path.clone() },
-                ns: ck.ns.clone(),
-                name: ck.name.clone(),
-            })
-        }
-    }
-    for (key, lin) in key_entries {
-        if !(key is BindKey.Item { scope: VisScope.Private { .. }, .. }) || in_privs.contains(key) {
-            continue
-        }
-        let BindKey.Item { scope: VisScope.Private { unit_path }, ns, name } = key else { continue }
-        out.push_entry<CatalogName, (str, Lineage)>(CatalogName { ns: ns.clone(), name: name.clone() }, (unit_path.clone(), lin))
-    }
-    for i in 0u64..out.len() {
-        if out.values.get(i).len() > 1u64 {
-            out.with_value_mut(i, |mut xs| {
-                xs.sort_unstable_by(|a: (str, Lineage), b: (str, Lineage)| -> Ordering {
-                    let c = a.0.cmp(b.0)
-                    if !(c is .Equal) { c } else { cmp_lineage(a.1, b.1) }
-                })
-            })
-        }
-    }
-    out
-}
-
-/// Look up a same-package `priv` item owned by another file for `(ns, short)`, delegating live
-/// `ix.privs` and frozen sibling-visible `ix.frozen.privs` to `ix_lookup_other_priv_owner` and
-/// lazily consulting `file_only` entries decoded from `ix.frozen.keys`. Preserves overlay
-/// `ix.privs` and same-package `ix.frozen.privs` denial finality.
-priv fn fb_lookup_other_priv_owner(
-    ix: NameIndex,
-    mut frozen_fo: FbFrozenFileOnly,
-    file: str,
-    pkg: blood.PackageId,
-    ns: str,
-    short: str,
-    trust: Option<blood.PackageTrust>,
-) -> Option<PrivOwner> {
-    if ix_lookup_other_priv_owner(ix, file, pkg, ns, short, trust) is Option.Some(owner) {
-        return Option.Some(owner)
-    }
-    if ix.frozen.keys.slots.len() == 0u64 { return Option.None }
-    if ix.privs.len() > 0u64
-        && ix_find_priv_item(ix.privs, ix_hash_ns_short(pkg, ns, short), pkg, ns, short) is Option.Some(_)
-    {
-        return Option.None
-    }
-    let ck = CatalogName { ns: ns.clone(), name: short.clone() }
-    if ix.frozen.privs.slots.len() > 0u64 && ix.frozen.privs.probe(ck.clone()) is Option.Some(fcands) {
-        for fc in fcands {
-            if pkg_id_of_path(ix.pkgs, fc.0) == pkg { return Option.None }
-        }
-    }
-    if !frozen_fo.ready {
-        frozen_fo.privs = fb_build_frozen_file_only(ix)
-        frozen_fo.ready = true
-    }
-    let .Some(cands) = frozen_fo.privs.get_view(ck) else { return Option.None }
-    let i = cands.len()
-    while i > 0u64 {
-        i -= 1u64
-        let cand = cands[i]
-        if pkg_id_of_path(ix.pkgs, cand.0) != pkg { continue }
-        if ix.test_lineages.contains(cand.1) { return Option.None }
-        if file != "" && cand.0 == file { return Option.None }
-        let owner_trust = sv3_owner_trust(ix.pkgs, cand.0)
-        if !ix_priv_kin(file, cand.0, blood.declared_join(ns, short), trust, owner_trust) {
-            return Option.None
-        }
-        return Option.Some(PrivOwner { file: cand.0.clone(), lineage: cand.1, trust: owner_trust, file_only: true })
-    }
-    Option.None
-}
-
 /// Private companions are absent from another file's projected names. Only
 /// diagnose an exact match in this package and trust realm, never a near hit.
+/// Delegates to `ix_lookup_other_priv_owner` (which filters `ix.test_lineages`,
+/// same-file owners, and `ix_priv_kin`). Only live `ix.privs` carries `file_only`
+/// rows (`QueryStd.overlay` discards frozen-index faults and `QueryStd.mount`
+/// rejects same-package checkout files).
 priv fn fb_file_private_companion(
     ix: NameIndex,
-    mut frozen_fo: FbFrozenFileOnly,
-    pub_by_name: Map<str, Lineage>,
     path: str,
     trust: Option<blood.PackageTrust>,
     own_privs: [str],
     full: str,
 ) -> bool {
+    if ix.privs.len() == 0u64 { return false }
     let dot = ing_last_dot(full)
     if dot == 0u64 || dot >= full.len || dot + 1u64 == full.len
-        || fb_is_public_non_test(ix, pub_by_name, full)
         || fb_is_snippet_own_priv(path, own_privs, full)
     {
         return false
@@ -555,10 +464,7 @@ priv fn fb_file_private_companion(
     let ns = full[0u64..dot]
     let short = full[dot + 1u64..full.len]
     let pkg = pkg_id_of_path(ix.pkgs, path)
-    match fb_lookup_other_priv_owner(ix, mut frozen_fo, path, pkg, ns, short, trust) {
-        Option.Some(owner) => owner.file_only
-        Option.None => false
-    }
+    ix_lookup_other_priv_owner(ix, path, pkg, ns, short, trust) is .Some(owner) && owner.file_only
 }
 
 priv fn fb_is_public_non_test(ix: NameIndex, pub_by_name: Map<str, Lineage>, name: str) -> bool {
@@ -603,7 +509,6 @@ priv fn fb_priv_visibility_msg(qualified: str, owner_file: str, short_use: str, 
 /// unbound or offering an unrelated `did you mean` suggestion.
 priv fn fb_qualified_priv_msg(
     ix: NameIndex,
-    mut frozen_fo: FbFrozenFileOnly,
     pub_by_name: Map<str, Lineage>,
     path: str,
     trust: Option<blood.PackageTrust>,
@@ -625,7 +530,20 @@ priv fn fb_qualified_priv_msg(
             && !fb_is_public_non_test(ix, pub_by_name, cand)
             && !fb_is_snippet_own_priv(path, own_privs, cand)
         {
-            if fb_lookup_other_priv_owner(ix, mut frozen_fo, path, pkg, ns, short, trust) is Option.Some(owner) {
+            if ix_lookup_other_priv_owner(ix, path, pkg, ns, short, trust) is Option.Some(owner) {
+                if end < missed.len && owner.file != "" && ix.frozen.keys.slots.len() > 0u64 {
+                    let full_dot = ing_last_dot(missed)
+                    if full_dot < missed.len {
+                        let fk = BindKey.Item {
+                            scope: VisScope.Private { unit_path: owner.file.clone() },
+                            ns: missed[0u64..full_dot].clone(),
+                            name: missed[full_dot + 1u64..missed.len].clone(),
+                        }
+                        if ix.frozen.keys.probe(fk) is Option.Some(flin) && !ix.test_lineages.contains(flin) {
+                            return Option.Some(fb_priv_visibility_msg(missed, owner.file, "", false, true))
+                        }
+                    }
+                }
                 let can_use_short = !owner.file_only && item_ns == ns
                 let short_use = if can_use_short { missed[ns.len + 1u64..missed.len] } else { "" }
                 return Option.Some(fb_priv_visibility_msg(cand, owner.file, short_use, can_use_short, owner.file_only))
@@ -638,9 +556,8 @@ priv fn fb_qualified_priv_msg(
 
 priv fn fb_enrich_unbound_entries(mut bound: Vec<ParBindOut>, units: UnitList, ix: NameIndex, pub_by_name: Map<str, Lineage>, trusts: [u8]) {
     let has_tests = ix.test_lineages.len() > 0
-    let has_privs = ix.privs.len() > 0 || ix.frozen.privs.slots.len() > 0 || ix.frozen.keys.slots.len() > 0
+    let has_privs = ix.privs.len() > 0 || ix.frozen.privs.slots.len() > 0
     let need_lex = has_privs
-    let frozen_fo = FbFrozenFileOnly {}
     for i in 0..bound.len() {
         if !fb_file_has_unbound(bound[i]) { continue }
         let tb: u8 = if i < trusts.len { trusts[i] } else { 0u8 }
@@ -657,9 +574,8 @@ priv fn fb_enrich_unbound_entries(mut bound: Vec<ParBindOut>, units: UnitList, i
                     blood.DiagArg.Word { text } => text
                     _ => continue
                 }
-                if has_privs && missed.contains(".")
+                if fb_file_private_companion(ix, path, trust, snippet_privs.view_of(), missed)
                     && fb_provider_site(parsed, bound[i].faults[fi].diags[di].site)
-                    && fb_file_private_companion(ix, mut frozen_fo, pub_by_name, path, trust, snippet_privs.view_of(), missed)
                 {
                     let text = "`$missed` is a file-private companion: provide it in the file that declares it or mark it `pub`"
                     bound[i].faults[fi].diags[di].code = blood.Code.PrivacyViolation
@@ -695,7 +611,7 @@ priv fn fb_enrich_unbound_entries(mut bound: Vec<ParBindOut>, units: UnitList, i
                 }
                 let (lex, bind_ns) = fb_diag_realm(bound[i], fi, parsed, bound[i].faults[fi].span, bound[i].faults[fi].diags[di].site)
                 if has_privs {
-                    if fb_qualified_priv_msg(ix, mut frozen_fo, pub_by_name, path, trust, lex, snippet_privs.view_of(), missed) is Option.Some(priv_msg) {
+                    if fb_qualified_priv_msg(ix, pub_by_name, path, trust, lex, snippet_privs.view_of(), missed) is Option.Some(priv_msg) {
                         let msg = if has_dollar_note { "${priv_msg}; ${note}" } else { priv_msg }
                         if alen == 1 {
                             bound[i].faults[fi].diags[di].args.push(blood.DiagArg.Word { text: msg })
