@@ -330,3 +330,49 @@ test "detect_link_at matches detect_links across every offset and handles lazy c
     assert none_out.len() == 0u64
     assert ui.terminal.detect_link_at("at /abs/foo.blood:9 now", "file://host/unused%20cwd", 5u64) is .Some(_)
 }
+
+test "a path with non-ASCII letters is linked whole or not at all" {
+    let out: Vec<ui.terminal.DetectedLink> = Vec.new<ui.terminal.DetectedLink>()
+    ui.terminal.detect_links("/home/józek/app/main.py:7", "/proj", mut out)
+    assert out.len() == 1u64
+    let .Some(link) = out.get_cloned(0u64) else { assert false; return }
+    assert link.start_byte == 0u64 && link.end_byte == "/home/józek/app/main.py:7".len()
+    match link.target {
+        ui.terminal.LinkTarget.File { path, line, col } => {
+            assert path == "/home/józek/app/main.py"
+            assert line == .Some(7u64)
+            assert col is .None
+        }
+        _ => assert false
+    }
+
+    let rel: Vec<ui.terminal.DetectedLink> = Vec.new<ui.terminal.DetectedLink>()
+    ui.terminal.detect_links("src/żółw.rs:12", "/proj", mut rel)
+    assert rel.len() == 1u64
+    let .Some(r) = rel.get_cloned(0u64) else { assert false; return }
+    assert r.start_byte == 0u64 && r.end_byte == "src/żółw.rs:12".len()
+    match r.target {
+        ui.terminal.LinkTarget.File { path, line, col } => {
+            assert path == "/proj/src/żółw.rs"
+            assert line == .Some(12u64)
+            assert col is .None
+        }
+        _ => assert false
+    }
+}
+
+test "trailing line numbers stay ASCII-only after a non-ASCII path" {
+    let out: Vec<ui.terminal.DetectedLink> = Vec.new<ui.terminal.DetectedLink>()
+    ui.terminal.detect_links("src/żółw.rs:7，后续", "/proj", mut out)
+    assert out.len() == 1u64
+    let .Some(link) = out.get_cloned(0u64) else { assert false; return }
+    assert link.end_byte == "src/żółw.rs:7".len()
+    match link.target {
+        ui.terminal.LinkTarget.File { path, line, col } => {
+            assert path == "/proj/src/żółw.rs"
+            assert line == .Some(7u64)
+            assert col is .None
+        }
+        _ => assert false
+    }
+}

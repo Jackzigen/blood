@@ -261,7 +261,11 @@ priv fn lt_has_sep_or_known_ext(raw: str) -> bool {
 }
 
 priv fn lt_path_char(b: u8) -> bool {
-    std.text.is_ascii_alnum(b)
+    // Non-ASCII bytes are continuation bytes of a UTF-8 sequence in a path (é, ż, 后, ...).
+    // Treating them as path characters keeps such a path linked whole or not at all; without
+    // this, the scan stops mid-sequence and the next ASCII byte starts a bogus relative token.
+    b >= 128u8
+        || std.text.is_ascii_alnum(b)
         || b == 95u8
         || b == 45u8
         || b == 46u8
@@ -278,6 +282,12 @@ priv fn lt_token_start(line: str, at: u64) -> bool {
         return true
     }
     let p: u8 = line.byte(at - 1u64)
+    // A non-ASCII byte here is part of a UTF-8 sequence the path scan now walks through, so the
+    // position right after one sits inside that run and must not open a new relative token
+    // (otherwise `józek` links a phantom `zek/...` path).
+    if p >= 128u8 {
+        return false
+    }
     !lt_path_char(p) && p != 58u8
 }
 
@@ -489,7 +499,9 @@ priv fn lt_parse_colon_suffix(line: str, start: u64, j: u64, raw: str, raw_cwd: 
     }
     if end < n {
         let b: u8 = line.byte(end)
-        if lt_path_char(b) {
+        // ASCII-only on purpose: a non-ASCII byte right after the line number is prose
+        // continuation (a CJK comma, an ellipsis), not token glom like `a.ts:12x`.
+        if b < 128u8 && lt_path_char(b) {
             return .None
         }
         if b == 58u8 && end + 1u64 < n && line.byte(end + 1u64) > 32u8 {
