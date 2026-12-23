@@ -246,8 +246,7 @@ priv fn cx_scan_ev_recv_in(body: blood.cfg.Cfg, env: blood.Sigs, mode: CxEvRecvM
 priv fn cx_scan_ev_recv_closures(closures: Vec<blood.cfg.CfgClosure>, g_ev: Vec<blood.Evidence>, env: blood.Sigs, mode: CxEvRecvMode, eid: blood.EvidenceId, mut seen: Option<u32>) -> bool {
     for cl in closures {
         // Closures inherit a verbatim clone of the enclosing table via `cfg_share_closure_tables`;
-        // require exact equality so isolated synthetic closures with independent `EvidenceId`
-        // spaces never alias `eid`.
+        // require exact equality to skip synthetic closures whose evidence tables differ.
         if cl.body.blocks.rows.len() != 0 && cl.body.evidence == g_ev && !cx_scan_ev_recv_in(cl.body, env, mode, eid, mut seen) { return false }
     }
     true
