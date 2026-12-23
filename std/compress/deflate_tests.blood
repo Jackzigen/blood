@@ -21,6 +21,14 @@ priv const ONE_KEY6: u64 = hash_factor(6)
 
 @derive(Copy) priv enum DistOneCheck { Any, Required }
 
+@derive(Copy) priv enum ScratchUse { Fresh, Shared }
+
+@derive(Copy) priv enum PrefixInput { TruncatedScratch, FullOneShot }
+
+@derive(Copy) priv enum ScanDir { Forward, Reverse }
+
+@derive(Copy) priv enum FastDistCase { UnassignedCode, FusedDistOob, SplitDistOob }
+
 @derive(Copy) priv struct LinksTier { priv n: u64, priv bits: u32, priv heads: u64, priv places: u64 }
 
 @derive(Copy) priv struct FastSpec { priv kind: FastKind, priv min_tbl: u64, priv min_used: u64, priv min_dlen: u64, priv ok_dlen: u64 }
@@ -178,14 +186,19 @@ priv const CONST_DYN_RAW: [u8; 223] = [
     0x35, 0xb4, 0x35, 0x1c, 0x9d, 0x6b, 0x6e, 0xa1, 0x44, 0xf9, 0x28, 0x45, 0x74, 0x25, 0x85, 0x48, 0xcc, 0xab, 0x7a, 0x77, 0x3f, 0xe4, 0x0f, 0xfb, 0x43, 0x5f, 0x40, 0x16, 0xa0, 0x0a, 0xd0, 0x85, 0xff, 0x4c, 0x54, 0xe1, 0xf1, 0x4c, 0x67, 0xbf, 0xa9, 0xfe, 0x05,
 ]
 
-// 16 explicit `@budget` wrappers guarding warm-reuse and tiered heap allocations.
-@budget(max_heap_allocs: 0) priv fn inflate_scratch_zero_alloc(input: [u8], options: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_with_scratch_into(input, options, mut scratch, mut out)? }
+@budget(max_heap_allocs: 0) priv fn budget_inflate_scratch_raw(input: [u8], options: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_with_scratch_into(input, options, mut scratch, mut out)? }
 
-@budget(max_heap_allocs: 0) priv fn budget_inflate_zlib_into(input: [u8], mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_into(input, Options.default(), mut out)? }
+@budget(max_heap_allocs: 0) priv fn budget_inflate_scratch_zlib(input: [u8], options: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_with_scratch_into(input, options, mut scratch, mut out)? }
 
-@budget(max_heap_allocs: 0) priv fn budget_deflate_tiny(src: [u8], mut out: Vec<u8>) { deflate_into(src, mut out) }
+@budget(max_heap_allocs: 0) priv fn budget_inflate_into(input: [u8], options: Options, mut out: Vec<u8>) -> u64 fails { Error } { inflate_into(input, options, mut out)? }
 
-@budget(max_heap_allocs: 0) priv fn budget_deflate_small(src: [u8], mut out: Vec<u8>) { deflate_into(src, mut out) }
+@budget(max_heap_allocs: 0) priv fn budget_inflate_zlib_into(input: [u8], options: Options, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_into(input, options, mut out)? }
+
+@budget(max_heap_allocs: 0) priv fn budget_inflate_consumed_tiny(input: [u8], options: Options, max_window: u64, mut scratch: InflateScratch, mut out: Vec<u8>) -> InflatedInto fails { Error } { inflate_consumed_with_scratch_into(input, options, max_window, mut scratch, mut out)? }
+
+@budget(max_heap_allocs: 0) priv fn budget_inflate_consumed_tiny_oneshot(input: [u8], options: Options, max_window: u64, mut out: Vec<u8>) -> InflatedInto fails { Error } { inflate_consumed_into(input, options, max_window, mut out)? }
+
+@budget(max_heap_allocs: 0) priv fn budget_deflate_into(src: [u8], mut out: Vec<u8>) { deflate_into(src, mut out) }
 
 @budget(max_heap_allocs: 4) priv fn budget_deflate_heap_tiered(src: [u8], mut out: Vec<u8>) { deflate_into(src, mut out) }
 
@@ -194,22 +207,6 @@ priv const CONST_DYN_RAW: [u8; 223] = [
 @budget(max_heap_allocs: 0) priv fn budget_deflate_scratch_default(src: [u8], mut scratch: CompressScratch, mut out: Vec<u8>) -> u64 { deflate_with_scratch_into(src, mut scratch, mut out) }
 
 @budget(max_heap_allocs: 0) priv fn budget_deflate_scratch_zlib(src: [u8], level: u8, mut scratch: CompressScratch, mut out: Vec<u8>) -> u64 { deflate_zlib_level_with_scratch_into(src, level, mut scratch, mut out) }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_double_scratch_raw(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_with_scratch_into(input, opts, mut scratch, mut out)? }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_double_raw(input: [u8], opts: Options, mut out: Vec<u8>) -> u64 fails { Error } { inflate_into(input, opts, mut out)? }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_double_scratch_zlib(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_with_scratch_into(input, opts, mut scratch, mut out)? }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_double_zlib(input: [u8], opts: Options, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_into(input, opts, mut out)? }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_scratch_dyn(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_with_scratch_into(input, opts, mut scratch, mut out)? }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_scratch_zlib(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_with_scratch_into(input, opts, mut scratch, mut out)? }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_consumed_tiny(input: [u8], options: Options, max_window: u64, mut scratch: InflateScratch, mut out: Vec<u8>) -> InflatedInto fails { Error } { inflate_consumed_with_scratch_into(input, options, max_window, mut scratch, mut out)? }
-
-@budget(max_heap_allocs: 0) priv fn budget_inflate_consumed_tiny_oneshot(input: [u8], options: Options, max_window: u64, mut out: Vec<u8>) -> InflatedInto fails { Error } { inflate_consumed_into(input, options, max_window, mut out)? }
 
 priv fn raw_outcome(bytes: [u8], max_out: u64) -> Result<Vec<u8>, Error> { try { .Ok(inflate_raw(bytes, max_out)?) } catch { err => .Err(err) } }
 
@@ -223,7 +220,7 @@ priv fn const_decode_probe() -> bool {
     ok_probe([0xf3u8, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00], 64, 5, 72, 0, 72, 111) && ok_probe([0x01u8, 0x03, 0x00, 0xfc, 0xff, 0x41, 0x42, 0x43], 64, 3, 65, 0, 65, 67) && ok_probe(CONST_DYN_RAW, 572, 508, 116, 4, 113, 46) && code_set_root([1u8, 2, 2], 10, true, mut cs) == 1 && cs.max_len == 2 && code_set_root(lens_wide, 10, false, mut cw) == 1 && cw.sorted[0] == 0 && cw.sorted[1] == 39
 }
 
-priv const V5_CONST_DECODE_OK: bool = const_decode_probe()
+priv const CONST_DECODE_OK: bool = const_decode_probe()
 
 priv fn const_deflate_probe() -> u64 {
     let data: Vec<u8> = Vec.with_capacity_u8(64)
@@ -315,9 +312,9 @@ priv fn decode_one_err(mut bits: Bits, lit: Code, dist: Code, mut pos: u64, mut 
 
 priv fn assert_raw_rt(packed: [u8], want: [u8]) fails { Error } { assert std.bytes.eq(inflate_raw(packed, want.len())?, want) }
 
-priv fn deflate_check_max(src: [u8], lv: u8, max_len: u64) fails { Error } {
+priv fn deflate_check_max(src: [u8], lv: u8, max_len: Option<u64>) fails { Error } {
     let c = deflate_level(src, lv)
-    assert max_len == 0 || c.len() <= max_len
+    if max_len is .Some(lim) { assert c.len() <= lim }
     assert_raw_exact(c.view_of(), src)?
 }
 
@@ -340,10 +337,11 @@ priv fn check_consumed_eq(data: [u8], opts: Options, want_c: u64, want: [u8], mu
     assert std.bytes.eq(out.view_of(), want)
 }
 
-priv fn check_prefix_eq(frame: Frame, data: [u8], cap: u64, want: InflatePrefix, mut scratch: InflateScratch, mut out: Vec<u8>) fails { Error } {
+priv fn check_prefix_eq(frame: Frame, data: [u8], cap: u64, want: InflatePrefix, want_out: [u8], mut scratch: InflateScratch, mut out: Vec<u8>) fails { Error } {
     out.clear()
     let got = match frame { .Raw => inflate_prefix_with_scratch_into(data, Options { max_out: cap }, WINDOW, mut scratch, mut out)?, .Zlib => inflate_zlib_prefix_with_scratch_into(data, Options { max_out: cap }, mut scratch, mut out)? }
     assert got == want
+    assert std.bytes.eq(out.view_of(), want_out)
 }
 
 priv fn assert_level_parity(src: [u8], lv: u8, mut scratch: CompressScratch, mut got: Vec<u8>, mut want: Vec<u8>) fails { Error } {
@@ -368,17 +366,17 @@ priv fn assert_zlib_parity(src: [u8], lv: u8, mut scratch: CompressScratch, mut 
 priv fn check_budget_inflate(frame: Frame, data: [u8], opts: Options, want: [u8], mut sc: InflateScratch, mut out: Vec<u8>) fails { Error } {
     out.clear()
     let got = match frame {
-        .Raw => budget_inflate_scratch_dyn(data, opts, mut sc, mut out)?,
+        .Raw => budget_inflate_scratch_raw(data, opts, mut sc, mut out)?,
         .Zlib => budget_inflate_scratch_zlib(data, opts, mut sc, mut out)?,
     }
     assert got == want.len()
     assert std.bytes.eq(out.view_of(), want)
 }
 
-priv fn check_deflate_budget(src: [u8], max_len: u64, mut out: Vec<u8>, tier: TierKind) fails { Error } {
+priv fn check_deflate_budget(src: [u8], max_len: Option<u64>, mut out: Vec<u8>, tier: TierKind) fails { Error } {
     out.clear()
-    match tier { .Small => budget_deflate_small(src, mut out), .Heap => budget_deflate_heap_tiered(src, mut out) }
-    assert max_len == 0 || out.len() <= max_len
+    match tier { .Small => budget_deflate_into(src, mut out), .Heap => budget_deflate_heap_tiered(src, mut out) }
+    if max_len is .Some(lim) { assert out.len() <= lim }
     assert_raw_rt(out.view_of(), src)?
 }
 
@@ -544,7 +542,7 @@ priv fn bits_push_zeros_rle(mut w: BitBuf, n: u64) {
 
 priv fn bits_push_full_dyn_hdr(mut w: BitBuf, hlit: u64, hdist: u64, end: BlockEnd) {
     bits_push_seq(mut w, [(match end { .Final => 0b101, .More => 0b100 }, 3), (hlit - 257, 5), (hdist - 1, 5), (15, 4)])
-    for i in 0..19u64 { bits_push(mut w, if CL_ORDER[i] <= 12 { 4 } else { 5 }, 3) }
+    for i in 0..CL_ORDER.len() { bits_push(mut w, if CL_ORDER[i] <= 12 { 4 } else { 5 }, 3) }
 }
 
 priv fn bits_push_cl(mut w: BitBuf, sym: u64) {
@@ -780,27 +778,30 @@ priv fn check_slab_guards(matcher: SlabMatcher, data: [u8], key: u64, mut slab: 
 
 priv fn assert_slab_14_eq(slab: [u32], entries: [u32], off: u64, toks: [u32], seen: [u32]) {
     for i in 0..toks.len() { assert slab[off + i] == toks[i] }
-    for i in 0..320u64 { assert slab[16_384 + i] == seen[i] }
-    for i in 0..16_384u64 { assert slab[i] == entries[i] }
+    for i in 0..seen.len() { assert slab[16_384 + i] == seen[i] }
+    for i in 0..entries.len() { assert slab[i] == entries[i] }
 }
 
 priv fn run_bare_seeded(matcher: SlabMatcher, pv: [u8], at: u64, seeds: [(u64, u64)], mut slab: Vec<u32>) -> (u64, u64) {
     fill_u32(mut slab, 0)
-    let sm = slab.slice_mut(0, 65_536)
-    for (p, d) in seeds { seed_hit_bare(mut sm, 16_383, 50, ONE_KEY6, pv, p, d) }
-    match matcher { .Pairs2_14 => one_by_pairs_2_14_slab(pv, at, at + 1, ONE_KEY6, mut sm, 16_704), _ => one_by_pairs_8_14(pv, at, at + 1, ONE_KEY6, mut sm, 16_704) }
+    {
+        let sm = slab.slice_mut(0, 65_536)
+        for (p, d) in seeds { seed_hit_bare(mut sm, 16_383, 50, ONE_KEY6, pv, p, d) }
+    }
+    call_slab_matcher(matcher, pv, at, at + 1, ONE_KEY6, mut slab, 65_536, 16_704)
 }
 
-priv fn check_bare_triplet(data: [u8], at: u64, seed_at: u64, dist: u64, mlen: u64, mut slab1: Vec<u32>, mut slab8: Vec<u32>, mut ent8: Vec<u32>, mut tok1k: Vec<u32>) {
-    let (seeds, empty_s): ([(u64, u64); 1], [(u64, u64); 0]) = ([(seed_at, dist)], [])
-    let sv: [(u64, u64)] = if seed_at == 0 { empty_s[0..0] } else { seeds[0..1] }
-    let (a1, o1) = run_bare_seeded(.Pairs2_14, data, at, sv, mut slab1)
-    let (a8, o8) = run_bare_seeded(.Pairs8_14, data, at, sv, mut slab8)
+priv fn check_bare_triplet(data: [u8], at: u64, seeds: [u64], dist: u64, mlen: u64, mut slab1: Vec<u32>, mut slab8: Vec<u32>, mut ent8: Vec<u32>, mut tok1k: Vec<u32>) {
+    assert seeds.len() <= 1
+    let sv: Vec<(u64, u64)> = []
+    for p in seeds { sv.push((p, dist)) }
+    let (a1, o1) = run_bare_seeded(.Pairs2_14, data, at, sv.view_of(), mut slab1)
+    let (a8, o8) = run_bare_seeded(.Pairs8_14, data, at, sv.view_of(), mut slab8)
     fill_u32(mut ent8, 0)
     let n5: [u32; 320] = [0; 320]
-    if seed_at != 0 {
+    if seeds.len() > 0 {
         let em = ent8.slice_mut(0, 8_192)
-        seed_hit_bare(mut em, 8_191, 51, ONE_KEY5, data, seed_at, dist)
+        for p in seeds { seed_hit_bare(mut em, 8_191, 51, ONE_KEY5, data, p, dist) }
     }
     let (a5, c5) = call_2_13(data, at, at + 1, mut ent8, 8_192, mut tok1k, 1_024, 0, mut n5)
     let (m1, d1) = replay_tokens_min(data, at, a1, slab1.view_of()[16_704..o1], 4)
@@ -830,8 +831,9 @@ priv fn check_bare_triplet(data: [u8], at: u64, seed_at: u64, dist: u64, mlen: u
             assert slab8[16_672 + k] == 0
         }
     } else {
-        let (di, li, lead) = (back_dist_index(dist - 1), LEN_SYM[mlen].to_u64(), seed_at > at)
-        let (wm, want_a, want_c): (u32, u64, u64) = (pack_match(mlen, di, dist), (if lead { seed_at } else { at }) + mlen, if lead { 2 } else { 1 })
+        let match_at = if seeds.len() > 0 { seeds[0] } else { at }
+        let (di, li, lead) = (back_dist_index(dist - 1), LEN_SYM[mlen].to_u64(), match_at > at)
+        let (wm, want_a, want_c): (u32, u64, u64) = (pack_match(mlen, di, dist), (if lead { match_at } else { at }) + mlen, if lead { 2 } else { 1 })
         assert a1 == want_a
         assert o1 == 16_704 + want_c
         assert a5 == want_a
@@ -905,7 +907,7 @@ priv fn build_steady_fixed_prefix() -> (BitBuf, Vec<u8>) {
 
 priv fn inject_short_repeats(mut buf: Vec<u8>, start: u64, run: u64, tail: u64) {
     let (dists, cur): ([u64; 8], u64) = ([1, 2, 15, 16, 17, 31, 32, 33], start)
-    for di in 0..8u64 {
+    for di in 0..dists.len() {
         let d = dists[di]
         if cur + d + run + tail > buf.len() { break }
         for k in 0..d { buf[cur + k] = ((k * 17 + di * 11 + 3) & 255).to_u8() }
@@ -947,8 +949,7 @@ priv fn make_tape_payload(mut tape: std.Tape, max_len: u64) -> Vec<u8> {
 }
 
 test "raw and zlib golden vectors, framing validation, and const-eval probes" {
-    assert V5_CONST_DECODE_OK
-    assert DEFLATE_EXTEND_CONST_PROBE == 0
+    assert CONST_DECODE_OK
     assert adler32(b"hello") == 0x062c_0215
     let packed = deflate(b"hello")
     assert std.bytes.eq(inflate_raw(packed.view_of(), 5)?, b"hello")
@@ -1007,21 +1008,21 @@ test "prefetched member boundaries, inflate_into append, and rollback on error" 
     let (empty_z, stored_z, fixed_z, sc) = (deflate_zlib(b""), hex(HELLO_ZLIB_STORED_HEX), hex(HELLO_ZLIB_FIXED_HEX), InflateScratch.new())
     let (zbuf, out): (Vec<u8>, Vec<u8>) = ([0xde, 0xad, 0xbe, 0xef], [0xde, 0xad, 0xbe, 0xef])
     assert deflate_zlib_into(payload.view_of(), mut zbuf) == zref.len()
-    assert std.bytes.eq(zbuf.view_of()[0..4], prefix)
+    assert std.bytes.eq(zbuf.view_of()[0..prefix.len()], prefix)
     assert std.bytes.eq(zbuf.view_of()[4..zbuf.len()], zref.view_of())
     assert inflate_into(deflate(b""), Options { max_out: 0 }, mut out)? == 0
     assert inflate_zlib_into(empty_z.view_of(), Options { max_out: 0 }, mut out)? == 0
-    for (lbl, fr, d, cap) in [("raw 0", Frame.Raw, raw_hello.view_of(), 0u64), ("stored 0", Frame.Raw, raw_stored.view_of(), 0), ("zlib 0", Frame.Zlib, fixed_z.view_of(), 0), ("raw 4", Frame.Raw, raw_hello.view_of(), 4)] { expect_err(lbl, into_err(fr, d, Options { max_out: cap }, mut out), .OutputTooLarge) }
+    for (lbl, fr, d, cap) in [("raw 0", Frame.Raw, raw_hello.view_of(), 0u64), ("stored 0", .Raw, raw_stored.view_of(), 0), ("zlib 0", .Zlib, fixed_z.view_of(), 0), ("raw 4", .Raw, raw_hello.view_of(), 4)] { expect_err(lbl, into_err(fr, d, Options { max_out: cap }, mut out), .OutputTooLarge) }
     assert std.bytes.eq(out.view_of(), prefix)
     assert inflate_into(raw_hello.view_of(), Options { max_out: 5 }, mut out)? == 5
     assert inflate_into(raw_stored.view_of(), Options { max_out: 5 }, mut out)? == 5
     assert inflate_into(raw_dyn.view_of(), Options { max_out: 8_192 }, mut out)? == 8_192
-    assert std.bytes.eq(out.view_of()[0..4], prefix)
+    assert std.bytes.eq(out.view_of()[0..prefix.len()], prefix)
     assert std.bytes.eq(out.view_of()[4..9], b"hello")
     assert std.bytes.eq(out.view_of()[9..14], b"hello")
     assert std.bytes.eq(out.view_of()[14..out.len()], payload.view_of())
     out.truncate(4)
-    for (lbl, fr, h, want) in [("back ref", Frame.Raw, "030200", Error.Malformed), ("mid corrupt", Frame.Raw, "000500faff68656c6c6f0700", Error.Malformed), ("bad adler", Frame.Zlib, "789ccb48cdc9c90700062c0214", Error.ChecksumMismatch), ("zlib trail", Frame.Zlib, "789ccb48cdc9c90700062c021500", Error.Malformed)] { expect_err(lbl, into_err(fr, hex(h), Options.default(), mut out), want) }
+    for (lbl, fr, h, want) in [("back ref", Frame.Raw, "030200", Error.Malformed), ("mid corrupt", .Raw, "000500faff68656c6c6f0700", .Malformed), ("bad adler", .Zlib, "789ccb48cdc9c90700062c0214", .ChecksumMismatch), ("zlib trail", .Zlib, "789ccb48cdc9c90700062c021500", .Malformed)] { expect_err(lbl, into_err(fr, hex(h), Options.default(), mut out), want) }
     expect_err("raw dyn trunc", into_err(.Raw, raw_dyn.view_of()[0..raw_dyn.len() - 3], Options.default(), mut out), .Truncated)
     expect_err("zlib trunc", into_err(.Zlib, zref.view_of()[0..zref.len() - 2], Options.default(), mut out), .Truncated)
     assert std.bytes.eq(out.view_of(), prefix)
@@ -1033,15 +1034,18 @@ test "prefetched member boundaries, inflate_into append, and rollback on error" 
     fixed_pad[8] = 0xfc
     let junk: [u8; 7] = [0xff, 0x00, 0x13, 0x37, 0xca, 0xfe, 0x42]
     let joined: Vec<u8> = []
-    for part in [empty_z.view_of(), stored_z.view_of(), fixed_z.view_of(), dyn_z.view_of(), fixed_pad.view_of(), junk[0..7]] { joined.push_bytes(part) }
+    for part in [empty_z.view_of(), stored_z.view_of(), fixed_z.view_of(), dyn_z.view_of(), fixed_pad.view_of(), junk[0..junk.len()]] { joined.push_bytes(part) }
     let (jv, off) = (joined.view_of(), 0u64)
     out.clear()
-    for (w_exp, c_exp, use_sc) in [(0u64, empty_z.len(), 1u64), (5, stored_z.len(), 1), (5, fixed_z.len(), 0), (4_096, dyn_z.len(), 1), (5, fixed_pad.len(), 1)] {
-        let got = if use_sc == 1 { inflate_zlib_consumed_with_scratch_into(jv[off..jv.len()], Options.default(), mut sc, mut out)? } else { inflate_zlib_consumed_into(jv[off..jv.len()], Options.default(), mut out)? }
+    for (w_exp, c_exp, sc_use) in [(0u64, empty_z.len(), ScratchUse.Shared), (5, stored_z.len(), .Shared), (5, fixed_z.len(), .Fresh), (4_096, dyn_z.len(), .Shared), (5, fixed_pad.len(), .Shared)] {
+        let got = match sc_use {
+            .Shared => inflate_zlib_consumed_with_scratch_into(jv[off..jv.len()], Options.default(), mut sc, mut out)?,
+            .Fresh => inflate_zlib_consumed_into(jv[off..jv.len()], Options.default(), mut out)?,
+        }
         assert got == InflatedInto { written: w_exp, consumed: c_exp }
         off += c_exp
     }
-    assert off == jv.len() - 7
+    assert off == jv.len() - junk.len()
     assert std.bytes.eq(out.view_of()[0..10], b"hellohello")
     assert std.bytes.eq(out.view_of()[10..4_106], dyn_plain.view_of())
     assert std.bytes.eq(out.view_of()[4_106..4_111], b"hello")
@@ -1054,7 +1058,7 @@ test "prefetched member boundaries, inflate_into append, and rollback on error" 
         pack.push_bytes(z.view_of())
     }
     let po: u64 = 0
-    for n in 0..17u64 {
+    for n in 0..zlens.len() {
         out.clear()
         assert inflate_zlib_consumed_with_scratch_into(pack.view_of()[po..pack.len()], Options.default(), mut sc, mut out)? == InflatedInto { written: n, consumed: zlens[n] }
         po += zlens[n]
@@ -1062,11 +1066,11 @@ test "prefetched member boundaries, inflate_into append, and rollback on error" 
     let sentinel: [u8; 3] = [0xaa, 0xbb, 0xcc]
     copy_into_u8(mut out, sentinel)
     for cut in 0..fixed_z.len() { expect_err("fixed_z cut", zlib_consumed_scratch_err(fixed_z.view_of()[0..cut], Options.default(), mut sc, mut out), .Truncated) }
-    for cut in 0..8u64 { expect_err("empty_z cut", zlib_consumed_scratch_err(empty_z.view_of()[0..cut], Options.default(), mut sc, mut out), .Truncated) }
+    for cut in 0..empty_z.len() { expect_err("empty_z cut", zlib_consumed_scratch_err(empty_z.view_of()[0..cut], Options.default(), mut sc, mut out), .Truncated) }
     let (bad_adler, bad_hdr, fdict_z) = (fixed_z.clone(), hex("789d"), hex(FDICT_ZLIB_HEX))
     bad_adler[fixed_z.len() - 1] ^= 0x01
     bad_adler.push(0x99)
-    for (lbl, data, cap, want) in [("bad adler", bad_adler.view_of(), 64u64, Error.ChecksumMismatch), ("bad hdr", bad_hdr.view_of(), 64, Error.Malformed), ("fdict", fdict_z.view_of(), 64, Error.UnsupportedDictionary), ("cap 0", fixed_z.view_of(), 0, Error.OutputTooLarge), ("cap 4", fixed_z.view_of(), 4, Error.OutputTooLarge)] { expect_err(lbl, zlib_consumed_scratch_err(data, Options { max_out: cap }, mut sc, mut out), want) }
+    for (lbl, data, cap, want) in [("bad adler", bad_adler.view_of(), 64u64, Error.ChecksumMismatch), ("bad hdr", bad_hdr.view_of(), 64, .Malformed), ("fdict", fdict_z.view_of(), 64, .UnsupportedDictionary), ("cap 0", fixed_z.view_of(), 0, .OutputTooLarge), ("cap 4", fixed_z.view_of(), 4, .OutputTooLarge)] { expect_err(lbl, zlib_consumed_scratch_err(data, Options { max_out: cap }, mut sc, mut out), want) }
     assert po == pack.len()
     assert std.bytes.eq(out.view_of(), sentinel)
     assert inflate_zlib_consumed_with_scratch_into(empty_z.view_of(), Options { max_out: 0 }, mut sc, mut out)? == InflatedInto { written: 0, consumed: empty_z.len() }
@@ -1088,12 +1092,16 @@ test "inflate_prefix distinguishes complete, prefix reached, need input, and err
         assert_bytes_eq(row.label, out.view_of(), std.bytes.of_str(row.want_text))
     }
     let (empty_z, hfix, big) = (deflate_zlib(b""), hex(HELLO_FIXED_HEX), prng_bytes(0x1122_3344, 70_000))
+    out.clear()
     assert inflate_prefix_into(b"", Options { max_out: 0 }, WINDOW, mut out)? == .NeedInput { written: 0, consumed: 0 }
+    assert out.len() == 0
     assert inflate_zlib_prefix_into(empty_z.view_of(), Options { max_out: 10 }, mut out)? == .Complete { written: 0, consumed: 8 }
-    for cut in [4u64, 5, 6, 7] { check_prefix_eq(.Zlib, empty_z.view_of()[0..cut], 0, .NeedInput { written: 0, consumed: 4 }, mut sc, mut out)? }
-    for (h, want_c) in [("000500faff68656c6c6f010100feff21", 15u64), ("000500faff68656c6c6f", 10)] { check_prefix_eq(.Raw, hex(h), 5, .PrefixReached { written: 5, consumed: want_c }, mut sc, mut out)? }
+    assert out.len() == 0
+    for cut in [4u64, 5, 6, 7] { check_prefix_eq(.Zlib, empty_z.view_of()[0..cut], 0, .NeedInput { written: 0, consumed: 4 }, b"", mut sc, mut out)? }
+    for (h, want_c) in [("000500faff68656c6c6f010100feff21", 15u64), ("000500faff68656c6c6f", 10)] { check_prefix_eq(.Raw, hex(h), 5, .PrefixReached { written: 5, consumed: want_c }, b"hello", mut sc, mut out)? }
     out.clear()
     assert inflate_prefix_with_scratch_into(hex("000500faff68656c6c6f0105"), Options { max_out: 5 }, WINDOW, mut sc, mut out)? is .PrefixReached { written: 5, .. }
+    assert std.bytes.eq(out.view_of(), b"hello")
     expect_err("prefix bad nlen", prefix_scratch_err(.Raw, hex("0105000000"), Options { max_out: 0 }, mut sc, mut out), .Malformed)
     let (fw, fix_plain) = (bits_new(), Vec.with_capacity_u8(128))
     bits_push(mut fw, 3, 3)
@@ -1108,9 +1116,12 @@ test "inflate_prefix distinguishes complete, prefix reached, need input, and err
     bits_push_fixed_match(mut fw, 40, 1)
     let fw_bytes = bits_finish_fixed(move fw, 0)
     let fix_z = wrap_zlib(fw_bytes.view_of(), fix_plain.view_of(), 7)
-    for (lim, use_mid) in [(7u64, 1u64), (8, 1), (10, 1), (23, 1), (56, 1), (57, 1), (58, 0), (59, 0), (75, 0), (fix_plain.len() - 1, 0)] {
+    for (lim, mode) in [(7u64, PrefixInput.TruncatedScratch), (8, .TruncatedScratch), (10, .TruncatedScratch), (23, .TruncatedScratch), (56, .TruncatedScratch), (57, .TruncatedScratch), (58, .FullOneShot), (59, .FullOneShot), (75, .FullOneShot), (fix_plain.len() - 1, .FullOneShot)] {
         out.clear()
-        let st = if use_mid == 1 { inflate_prefix_with_scratch_into(fw_bytes.view_of()[0..cut_mid], Options { max_out: lim }, WINDOW, mut sc, mut out)? } else { inflate_prefix_into(fw_bytes.view_of(), Options { max_out: lim }, WINDOW, mut out)? }
+        let st = match mode {
+            .TruncatedScratch => inflate_prefix_with_scratch_into(fw_bytes.view_of()[0..cut_mid], Options { max_out: lim }, WINDOW, mut sc, mut out)?,
+            .FullOneShot => inflate_prefix_into(fw_bytes.view_of(), Options { max_out: lim }, WINDOW, mut out)?,
+        }
         match st {
             .PrefixReached { written, .. } => {
                 assert written == lim
@@ -1124,24 +1135,30 @@ test "inflate_prefix distinguishes complete, prefix reached, need input, and err
     bits_push_fixed_match(mut bw, 20, 5)
     expect_err("prefix bad dist", prefix_scratch_err(.Raw, bits_into_bytes(move bw, 0), Options { max_out: 3 }, mut sc, mut out), .Malformed)
     let sent: [u8; 4] = [1, 2, 3, 4]
-    check_prefix_eq(.Raw, fw_bytes.view_of(), fix_plain.len(), .Complete { written: fix_plain.len(), consumed: fw_bytes.len() }, mut sc, mut out)?
-    check_prefix_eq(.Zlib, with_trailing(fix_z.view_of(), 5), fix_plain.len(), .Complete { written: fix_plain.len(), consumed: fix_z.len() }, mut sc, mut out)?
+    check_prefix_eq(.Raw, fw_bytes.view_of(), fix_plain.len(), .Complete { written: fix_plain.len(), consumed: fw_bytes.len() }, fix_plain.view_of(), mut sc, mut out)?
+    check_prefix_eq(.Zlib, with_trailing(fix_z.view_of(), 5), fix_plain.len(), .Complete { written: fix_plain.len(), consumed: fix_z.len() }, fix_plain.view_of(), mut sc, mut out)?
     copy_into_u8(mut out, sent)
     assert inflate_zlib_prefix_with_scratch_into(fix_z.view_of(), Options { max_out: fix_plain.len() }, mut sc, mut out)? == .Complete { written: fix_plain.len(), consumed: fix_z.len() }
-    assert std.bytes.eq(out.view_of()[0..4], sent)
-    assert std.bytes.eq(out.view_of()[4..out.len()], fix_plain.view_of())
+    assert std.bytes.eq(out.view_of()[0..sent.len()], sent)
+    assert std.bytes.eq(out.view_of()[sent.len()..out.len()], fix_plain.view_of())
     for drop in [1u64, 2, 3, 4] {
         copy_into_u8(mut out, sent)
         assert inflate_zlib_prefix_with_scratch_into(fix_z.view_of()[0..fix_z.len() - drop], Options { max_out: fix_plain.len() }, mut sc, mut out)? == .NeedInput { written: fix_plain.len(), consumed: fix_z.len() - 4 }
-        assert std.bytes.eq(out.view_of()[0..4], sent)
+        assert std.bytes.eq(out.view_of()[0..sent.len()], sent)
+        assert std.bytes.eq(out.view_of()[sent.len()..out.len()], fix_plain.view_of())
     }
     fix_z[fix_z.len() - 1] ^= 0x80
     copy_into_u8(mut out, sent)
     expect_err("prefix bad adler", prefix_scratch_err(.Zlib, fix_z.view_of(), Options { max_out: fix_plain.len() }, mut sc, mut out), .ChecksumMismatch)
+    assert std.bytes.eq(out.view_of(), sent)
     out.clear()
-    assert inflate_zlib_prefix_with_scratch_into(fix_z.view_of(), Options { max_out: fix_plain.len() - 1 }, mut sc, mut out)? is .PrefixReached { written: 97, .. }
+    match inflate_zlib_prefix_with_scratch_into(fix_z.view_of(), Options { max_out: fix_plain.len() - 1 }, mut sc, mut out)? {
+        .PrefixReached { written, .. } => assert written == fix_plain.len() - 1,
+        _ => assert false,
+    }
+    assert std.bytes.eq(out.view_of(), fix_plain.view_of()[0..fix_plain.len() - 1])
     copy_into_u8(mut out, sent)
-    for (lbl, h, mb, want) in [("reserved", "0700", 16u64, Error.Malformed), ("blk limit", "0300", 0, Error.BlockLimit), ("back ref", "030200", 16, Error.Malformed)] { expect_err(lbl, prefix_scratch_err(.Raw, hex(h), Options { max_out: 16, max_blocks: mb }, mut sc, mut out), want) }
+    for (lbl, h, mb, want) in [("reserved", "0700", 16u64, Error.Malformed), ("blk limit", "0300", 0, .BlockLimit), ("back ref", "030200", 16, .Malformed)] { expect_err(lbl, prefix_scratch_err(.Raw, hex(h), Options { max_out: 16, max_blocks: mb }, mut sc, mut out), want) }
     assert std.bytes.eq(out.view_of(), sent)
     out.clear()
     assert inflate_prefix_with_scratch_into(hfix.view_of()[0..6], Options { max_out: 5 }, WINDOW, mut sc, mut out)? is .PrefixReached { written: 5, .. }
@@ -1186,10 +1203,11 @@ test "inflate_prefix distinguishes complete, prefix reached, need input, and err
     }
     assert saw_need
     assert saw_prefix
-    check_prefix_eq(.Zlib, dzv, 2_156, .Complete { written: 2_156, consumed: dzv.len() }, mut sc, mut out)?
+    check_prefix_eq(.Zlib, dzv, 2_156, .Complete { written: 2_156, consumed: dzv.len() }, dyn_plain.view_of(), mut sc, mut out)?
     for i in 0..70_000u64 { if (i & 7) < 5 { big[i] = ((i % 19) + 97).to_u8() } }
     let big_z = deflate_zlib(big.view_of())
-    check_prefix_eq(.Zlib, big_z.view_of(), 70_000, .Complete { written: 70_000, consumed: big_z.len() }, mut sc, mut out)?
+    check_prefix_eq(.Zlib, big_z.view_of(), 70_000, .Complete { written: 70_000, consumed: big_z.len() }, big.view_of(), mut sc, mut out)?
+    out.clear()
     let _ = inflate_zlib_prefix_with_scratch_into(big_z.view_of()[0..12], Options { max_out: 4_096 }, mut sc, mut out)?
     expect_err("prefix zlib reserved", prefix_scratch_err(.Zlib, hex("789c0700"), Options { max_out: 16 }, mut sc, mut out), .Malformed)
     check_scratch_eq(.Zlib, big_z.view_of(), Options.default(), big.view_of(), mut sc, mut out)?
@@ -1329,8 +1347,8 @@ test "Huffman tables, compact tails, code_find boundaries, and Kraft validation"
     assert code_is_whole(lc)
     assert code_set(DIST_TREE_30, mut dc)
     assert code_is_whole(dc)
-    for s in 0..25u64 { assert code_find(lc, fcodes[s].to_u64()) == (flens[s].to_u64() | (s << 8)) }
-    fill_number_table(dc, 9, 30, DIST_BASE, DIST_EXTRA, mut bt, mut bs)
+    for s in 0..flens.len() { assert code_find(lc, fcodes[s].to_u64()) == (flens[s].to_u64() | (s << 8)) }
+    fill_number_table(dc, 9, DIST_TREE_30.len(), DIST_BASE, DIST_EXTRA, mut bt, mut bs)
     for s in 0..DIST_TREE_30.len() {
         assert code_find(dc, dcodes[s].to_u64()) == (DIST_TREE_30[s].to_u64() | (s << 8))
         assert bt[dcodes[s].to_u64() & 511].to_u64() == (if DIST_TREE_30[s] <= 9 { DIST_TREE_30[s].to_u64() + DIST_EXTRA[s].to_u64() } else { NUMBER_TAG })
@@ -1362,7 +1380,7 @@ test "Huffman tables, compact tails, code_find boundaries, and Kraft validation"
     assert !code_is_whole(uc)
     assert code_find(uc, reverse_bits(uc.used[15] - 1, 15).to_u64()) != 0
     assert code_find(uc, reverse_bits(uc.used[15], 15).to_u64()) == 0
-    for s in 0..16u64 { assert code_find(sc, sc_codes[s].to_u64() | 0xffff_8000) == (SKEW_16[s].to_u64() | (s << 8)) }
+    for s in 0..SKEW_16.len() { assert code_find(sc, sc_codes[s].to_u64() | 0xffff_8000) == (SKEW_16[s].to_u64() | (s << 8)) }
 }
 
 test "Huffman length limiting repairs Kraft overflow and matches radix and fast paths" {
@@ -1438,13 +1456,13 @@ test "RFC base indices, dynamic and stored block costs, alignment, and emit_toke
     for len in 3..259u64 {
         let i = length_index(len)
         assert len >= LENGTH_BASE[i].to_u64()
-        assert (i == 28 || len < LENGTH_BASE[i + 1].to_u64())
+        assert (i == LENGTH_BASE.len() - 1 || len < LENGTH_BASE[i + 1].to_u64())
     }
     for dist in 1..=32_768u64 {
         let (i, back) = (distance_index(dist), dist - 1)
         let extra = 62 - (back | 2).leading_zeros()
         assert dist >= DIST_BASE[i].to_u64()
-        assert (i == 29 || dist < DIST_BASE[i + 1].to_u64())
+        assert (i == DIST_BASE.len() - 1 || dist < DIST_BASE[i + 1].to_u64())
         assert back_dist_index(back) == (extra << 1) + (back >> (extra & 63))
     }
     let (lf, df): ([u32; 286], [u32; 30]) = ([0; 286], [0; 30])
@@ -1475,7 +1493,7 @@ test "RFC base indices, dynamic and stored block costs, alignment, and emit_toke
         lf2[257 + length_index(l)] += 1
     }
     df2[0] += 256
-    for di in 0..30u64 {
+    for di in 0..DIST_BASE.len() {
         let lo = DIST_BASE[di].to_u64()
         all_toks.push(pack_match(3, di, lo))
         all_toks.push(pack_match(258, di, lo + (1u64 << DIST_EXTRA[di].to_u64()) - 1))
@@ -1676,41 +1694,56 @@ test "fast inflate rejects reserved distance codes, dist > pos, and CINFO violat
     assert dst_w.len() == 0
     assert inflate_consumed_into(packed_big.view_of(), Options.default(), 1_024, mut dst_w)?.written == big.len()
     assert std.bytes.eq(dst_w.view_of(), big.view_of())
-    for (kind, hlit, hdist) in [(1u64, 258u64, 1u64), (2, 258, 17), (3, 274, 17)] {
+    for (case_kind, lbl, hlit, hdist) in [(FastDistCase.UnassignedCode, "most=12 unassigned dist", 258u64, 1u64), (.FusedDistOob, "most=12 fused dist oob", 258, 17), (.SplitDistOob, "most=12 split dist oob", 274, 17)] {
         let w = bits_new()
         bits_push_seq(mut w, [(0b101, 3), (hlit - 257, 5), (hdist - 1, 5), (14, 4)])
         for i in 0..18u64 { bits_push(mut w, if i == 2 { 1 } else if i == 15 || i == 17 { 2 } else { 0 }, 3) }
-        if kind < 3 {
-            bits_push(mut w, 1, 2)
-            bits_push_zeros_rle(mut w, 255)
-            bits_push_seq(mut w, [(3, 2), (3, 2), (1, 2)])
-        } else {
-            bits_push_seq(mut w, [(3, 2), (3, 2)])
-            bits_push_zeros_rle(mut w, 254)
-            bits_push(mut w, 3, 2)
-            bits_push_zeros_rle(mut w, 16)
-            bits_push_seq(mut w, [(3, 2), (1, 2)])
+        match case_kind {
+            .UnassignedCode => {
+                bits_push(mut w, 1, 2)
+                bits_push_zeros_rle(mut w, 255)
+                bits_push_seq(mut w, [(3, 2), (3, 2), (1, 2)])
+                for _ in 0..200u64 { bits_push(mut w, 0, 1) }
+                bits_push(mut w, 3, 2)
+                let wok = bits_fork(w)
+                bits_push_seq(mut wok, [(0, 1), (1, 2)])
+                assert inflate_raw(bits_into_bytes(move wok, 0), 256)?.len() == 203
+                bits_push(mut w, 1, 1)
+            },
+            .FusedDistOob => {
+                bits_push(mut w, 1, 2)
+                bits_push_zeros_rle(mut w, 255)
+                bits_push_seq(mut w, [(3, 2), (3, 2), (1, 2)])
+                bits_push_zeros_rle(mut w, 15)
+                bits_push(mut w, 1, 2)
+                for _ in 0..200u64 { bits_push(mut w, 0, 1) }
+                bits_push_seq(mut w, [(3, 2), (1, 1), (0, 7)])
+            },
+            .SplitDistOob => {
+                bits_push_seq(mut w, [(3, 2), (3, 2)])
+                bits_push_zeros_rle(mut w, 254)
+                bits_push(mut w, 3, 2)
+                bits_push_zeros_rle(mut w, 16)
+                bits_push_seq(mut w, [(3, 2), (1, 2)])
+                bits_push_zeros_rle(mut w, 15)
+                bits_push(mut w, 1, 2)
+                for _ in 0..200u64 { bits_push(mut w, 0, 2) }
+                bits_push_seq(mut w, [(3, 2), (0, 3)])
+                let wok = bits_fork(w)
+                bits_push_seq(mut wok, [(0, 1), (1, 2)])
+                assert inflate_raw(bits_into_bytes(move wok, 0), 256)?.len() == 235
+                bits_push_seq(mut w, [(1, 1), (0, 7)])
+            },
         }
-        if kind > 1 {
-            bits_push_zeros_rle(mut w, 15)
-            bits_push(mut w, 1, 2)
-        }
-        for _ in 0..200u64 { bits_push(mut w, 0, if kind == 3 { 2 } else { 1 }) }
-        bits_push(mut w, 3, 2)
-        if kind == 3 { bits_push(mut w, 0, 3) }
-        if kind != 2 {
-            let wok = bits_fork(w)
-            bits_push_seq(mut wok, [(0, 1), (1, 2)])
-            assert inflate_raw(bits_into_bytes(move wok, 0), 256)?.len() == (if kind == 1 { 203 } else { 235 })
-        }
-        bits_push(mut w, 1, 1)
-        if kind > 1 { bits_push(mut w, 0, 7) }
-        expect_err("most=11 bad", consumed_err(bits_into_bytes(move w, 4_200), fopts, WINDOW, mut dst_p), .Malformed)
+        let coded = bits_into_bytes(move w, 4_200)
+        assert coded.len() >= 4_200
+        expect_err(lbl, consumed_err(coded.view_of(), fopts, WINDOW, mut dst_p), .Malformed)
+        assert dst_p.len() == 1
+        assert dst_p[0] == 0x5a
     }
     let (fb, fplain) = build_fixed_cinfo_stream(350, 5, 300, 1_250)
     let copts = Options { max_out: fplain.len() + 1_200, max_blocks: 8, size_hint: fplain.len() + 1_200 }
     for ci in [7u8, 1] {
-        assert dst_p.len() == 1
         assert std.bytes.eq(inflate_zlib(wrap_zlib(fb.view_of(), fplain.view_of(), ci), copts)?, fplain.view_of())
     }
     expect_err("cinfo 0 dist 300", inflate_opts_err(.Zlib, wrap_zlib(fb.view_of(), fplain.view_of(), 0), copts), .Malformed)
@@ -1864,9 +1897,9 @@ test "inflate root tiers, tail slack boundaries, and bounded-slack OutputTooLarg
     assert ((coded_list[2][0] >> 1) & 3) == 2
     assert coded_list[3].len() >= 4_000
     let tight4k = Options { max_out: 4_096, max_blocks: 16, size_hint: 4_096 }
-    for pass in 0..2u64 {
-        for idx in 0..4u64 {
-            let k = if pass == 0 { idx } else { 3 - idx }
+    for dir in [ScanDir.Forward, .Reverse] {
+        for idx in 0..coded_list.len() {
+            let k = match dir { .Forward => idx, .Reverse => coded_list.len() - 1 - idx }
             check_scratch_eq(.Raw, coded_list[k].view_of(), Options.default(), plain_list[k].view_of(), mut sc, mut out)?
             check_scratch_eq(.Raw, coded_list[k].view_of(), tight4k, plain_list[k].view_of(), mut sc, mut out)?
             out.clear()
@@ -1982,18 +2015,18 @@ test "inflate root tiers, tail slack boundaries, and bounded-slack OutputTooLarg
         let p = prng_bytes(0x13b0_0000 + n, n)
         fill_alpha_64(mut p)
         let c = deflate_level(p.view_of(), 6)
+        assert c.len() > 384
         for init_cap in [16_384u64, 3_000] {
             if init_cap == 3_000 && n == 8_192 { continue }
             let bo: Vec<u8> = Vec.with_capacity_u8(init_cap)
             bo.push_bytes([0xdeu8, 0xad])
-            let err = scratch_err(.Raw, c.view_of(), bopts, mut sc, mut bo)
             if n <= 4_096 {
-                assert c.len() > 384
-                assert err is .None
-                assert std.bytes.eq(bo.view_of()[2..4_098], p.view_of())
-            }
-            else {
-                expect_err("bounded slack ool", err, .OutputTooLarge)
+                assert inflate_with_scratch_into(c.view_of(), bopts, mut sc, mut bo)? == 4_096
+                assert bo.len() == 4_098
+                assert std.bytes.eq(bo.view_of()[0..2], [0xdeu8, 0xad])
+                assert std.bytes.eq(bo.view_of()[2..bo.len()], p.view_of())
+            } else {
+                expect_err("bounded slack ool", scratch_err(.Raw, c.view_of(), bopts, mut sc, mut bo), .OutputTooLarge)
                 assert std.bytes.eq(bo.view_of(), [0xdeu8, 0xad])
             }
         }
@@ -2006,7 +2039,7 @@ test "inflate root tiers, tail slack boundaries, and bounded-slack OutputTooLarg
 
 test "compact tiny inflate and TINY_INFLATE_MAX 384 crossover" {
     assert TINY_INFLATE_MAX == 384
-    let (cold, out, pfx, dyn_src) = (InflateScratch.new(), Vec.with_capacity_u8(1_024), Vec.with_capacity_u8(16), prng_bytes(0xfeed_face_cafe_0001, 1_600))
+    let (sc, out, pfx, dyn_src) = (InflateScratch.new(), Vec.with_capacity_u8(1_024), Vec.with_capacity_u8(16), prng_bytes(0xfeed_face_cafe_0001, 1_600))
     for n in [380u64, 384, 385, 392, 512, 1_024, 1_025] {
         let src = prng_bytes(0x55aa_0000 + n, n)
         for lv in [1u8, 6] {
@@ -2015,17 +2048,17 @@ test "compact tiny inflate and TINY_INFLATE_MAX 384 crossover" {
             let z = wrap_zlib(r.view_of(), src.view_of(), 7)
             assert std.bytes.eq(inflate_zlib(z.view_of(), Options.default())?, src.view_of())
             z[z.len() - 1] ^= 0x80
-            expect_err("tiny cross bad adler", cleared_scratch_err(.Zlib, z.view_of(), Options.default(), mut cold, mut out), .ChecksumMismatch)
+            expect_err("tiny cross bad adler", cleared_scratch_err(.Zlib, z.view_of(), Options.default(), mut sc, mut out), .ChecksumMismatch)
         }
     }
     for i in 0..800u64 { dyn_src[i * 2] = (65 + (i % 13)).to_u8() }
     let dyn_raw = deflate_level(dyn_src.view_of(), 6)
     assert ((dyn_raw[0] >> 1) & 3) == 2
     for cut in 0..std.num.min(dyn_raw.len(), 128) {
-        assert cleared_scratch_err(.Raw, dyn_raw.view_of()[0..cut], Options { max_out: 4_096 }, mut cold, mut out) is .Some(.Truncated | .Malformed)
+        assert cleared_scratch_err(.Raw, dyn_raw.view_of()[0..cut], Options { max_out: 4_096 }, mut sc, mut out) is .Some(.Truncated | .Malformed)
     }
     for back in 1..std.num.min(17u64, dyn_raw.len()) {
-        assert cleared_scratch_err(.Raw, dyn_raw.view_of()[0..dyn_raw.len() - back], Options { max_out: 4_096 }, mut cold, mut out) is .Some(.Truncated | .Malformed)
+        assert cleared_scratch_err(.Raw, dyn_raw.view_of()[0..dyn_raw.len() - back], Options { max_out: 4_096 }, mut sc, mut out) is .Some(.Truncated | .Malformed)
     }
     let tmpl: [u8] = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 02f1acc586a63b641a9afa5e8252375dc583535f\nauthor Alice <alice@example.org> 1766138400 -0800\ncommitter Alice <alice@example.org> 1766138400 -0800\n\ncompact inflate parity test payload with repeated words: tree parent author committer payload parity test\n"
     let p350: Vec<u8> = [if i < tmpl.len() { tmpl[i] } else { (65 + (i % 26)).to_u8() } for i in 0..350u64]
@@ -2034,6 +2067,7 @@ test "compact tiny inflate and TINY_INFLATE_MAX 384 crossover" {
     assert raw_dyn.len() < 350
     assert ((raw_dyn[0] >> 1) & 3) == 2
     for rv in [raw_dyn.view_of(), raw_fix.view_of(), raw_sto.view_of()] {
+        let cold = InflateScratch.new()
         let packed = with_trailing(rv, 16_384)
         out.clear()
         assert budget_inflate_consumed_tiny(packed.view_of(), opts350, WINDOW, mut cold, mut out)? == InflatedInto { written: 350, consumed: rv.len() }
@@ -2046,10 +2080,11 @@ test "compact tiny inflate and TINY_INFLATE_MAX 384 crossover" {
         z[z.len() - 1] ^= 0x01
         copy_into_u8(mut pfx, [0xdeu8, 0xad])
         expect_err("tiny bad adler", scratch_err(.Zlib, z.view_of(), Options.default(), mut cold, mut pfx), .ChecksumMismatch)
+        assert std.bytes.eq(pfx.view_of(), [0xdeu8, 0xad])
         expect_err("tiny cap 349", consumed_scratch_err(packed.view_of(), Options { max_out: 349, size_hint: 349 }, WINDOW, mut cold, mut pfx), .OutputTooLarge)
         assert std.bytes.eq(pfx.view_of(), [0xdeu8, 0xad])
     }
-    let (e_raw, o_raw) = (deflate_level(b"", 6), deflate_level(b"Z", 6))
+    let (e_raw, o_raw, cold) = (deflate_level(b"", 6), deflate_level(b"Z", 6), InflateScratch.new())
     out.clear()
     assert budget_inflate_consumed_tiny(with_trailing(e_raw.view_of(), 8_192), Options { max_out: 0 }, WINDOW, mut cold, mut out)? == InflatedInto { written: 0, consumed: e_raw.len() }
     assert budget_inflate_consumed_tiny(with_trailing(o_raw.view_of(), 8_192), Options { max_out: 1, size_hint: 1 }, WINDOW, mut cold, mut out)? == InflatedInto { written: 1, consumed: o_raw.len() }
@@ -2123,7 +2158,7 @@ test "InflateScratch reuse, CINFO refresh, bounce bounds, error recovery, and ze
     let pfx3: [u8; 3] = [0xde, 0xad, 0xbe]
     copy_into_u8(mut out, pfx3)
     let (b_cor, b_mal, b_fd): ([u8], [u8], Vec<u8>) = ([0x05u8, 0xff, 0xff, 0x00, 0x11, 0x22], [0x07u8, 0x00], hex(FDICT_ZLIB_HEX))
-    for (lbl, fr, d, op, want) in [("corrupt", Frame.Raw, b_cor, Options { max_out: 1_024 }, Error.Malformed), ("mal", Frame.Raw, b_mal, Options.default(), Error.Malformed), ("trunc", Frame.Raw, c_big.view_of()[0..16], Options.default(), Error.Truncated), ("ool", Frame.Raw, c_big.view_of(), Options { max_out: 32 }, Error.OutputTooLarge), ("blk", Frame.Raw, c_big.view_of(), Options { max_blocks: 0 }, Error.BlockLimit), ("dict", Frame.Zlib, b_fd.view_of(), Options.default(), Error.UnsupportedDictionary)] { expect_err(lbl, scratch_err(fr, d, op, mut sc, mut out), want) }
+    for (lbl, fr, d, op, want) in [("corrupt", Frame.Raw, b_cor, Options { max_out: 1_024 }, Error.Malformed), ("mal", .Raw, b_mal, Options.default(), .Malformed), ("trunc", .Raw, c_big.view_of()[0..16], Options.default(), .Truncated), ("ool", .Raw, c_big.view_of(), Options { max_out: 32 }, .OutputTooLarge), ("blk", .Raw, c_big.view_of(), Options { max_blocks: 0 }, .BlockLimit), ("dict", .Zlib, b_fd.view_of(), Options.default(), .UnsupportedDictionary)] { expect_err(lbl, scratch_err(fr, d, op, mut sc, mut out), want) }
     z_big[z_big.len() - 1] ^= 0x01
     expect_err("sc ck", scratch_err(.Zlib, z_big.view_of(), Options.default(), mut sc, mut out), .ChecksumMismatch)
     z_big[z_big.len() - 1] ^= 0x01
@@ -2143,7 +2178,7 @@ test "InflateScratch reuse, CINFO refresh, bounce bounds, error recovery, and ze
     for _ in 0..3u64 {
         for (zv, pv) in [(zdyn8.view_of(), p8k.view_of()), (zfix.view_of(), hello_b), (zsto.view_of(), hello_b)] {
             zout.clear()
-            assert budget_inflate_zlib_into(zv, mut zout)? == pv.len()
+            assert budget_inflate_zlib_into(zv, Options.default(), mut zout)? == pv.len()
             assert std.bytes.eq(zout.view_of(), pv)
         }
     }
@@ -2152,10 +2187,10 @@ test "InflateScratch reuse, CINFO refresh, bounce bounds, error recovery, and ze
     for cap in [5_164u64, 4_097] {
         let (o1, o2, o3, o4) = (Vec.with_capacity_u8(cap), Vec.with_capacity_u8(cap), Vec.with_capacity_u8(cap), Vec.with_capacity_u8(cap))
         for _ in 0..2u64 {
-            assert budget_inflate_double_scratch_raw(raw_a.view_of(), def_opts, mut sc, mut o1)? == 1
-            assert budget_inflate_double_raw(raw_a.view_of(), def_opts, mut o2)? == 1
-            assert budget_inflate_double_scratch_zlib(zlib_a.view_of(), def_opts, mut sc, mut o3)? == 1
-            assert budget_inflate_double_zlib(zlib_a.view_of(), def_opts, mut o4)? == 1
+            assert budget_inflate_scratch_raw(raw_a.view_of(), def_opts, mut sc, mut o1)? == 1
+            assert budget_inflate_into(raw_a.view_of(), def_opts, mut o2)? == 1
+            assert budget_inflate_scratch_zlib(zlib_a.view_of(), def_opts, mut sc, mut o3)? == 1
+            assert budget_inflate_zlib_into(zlib_a.view_of(), def_opts, mut o4)? == 1
         }
         assert std.bytes.eq(o1.view_of(), b"AA")
         assert std.bytes.eq(o2.view_of(), b"AA")
@@ -2169,59 +2204,76 @@ test "InflateScratch reuse, CINFO refresh, bounce bounds, error recovery, and ze
     assert c38.len() == 38
     assert std.bytes.eq(inflate_raw(c38.view_of(), 8_192)?, want38x2.view_of()[0..5_677])
     for _ in 0..2u64 {
-        assert budget_inflate_double_scratch_raw(c38.view_of(), def_opts, mut sc, mut o38s)? == 5_677
-        assert budget_inflate_double_raw(c38.view_of(), def_opts, mut o38i)? == 5_677
+        assert budget_inflate_scratch_raw(c38.view_of(), def_opts, mut sc, mut o38s)? == 5_677
+        assert budget_inflate_into(c38.view_of(), def_opts, mut o38i)? == 5_677
     }
     assert std.bytes.eq(o38s.view_of(), want38x2.view_of())
     assert std.bytes.eq(o38i.view_of(), want38x2.view_of())
     for full_cap in [0u64, 4_096, 5_164] {
+        let pfx_x = vec_u8_filled(full_cap, 0x58)
         let (f1, f2, f3, f4) = (vec_u8_filled(full_cap, 0x58), vec_u8_filled(full_cap, 0x58), vec_u8_filled(full_cap, 0x58), vec_u8_filled(full_cap, 0x58))
         assert inflate_with_scratch_into(raw_a.view_of(), def_opts, mut sc, mut f1)? == 1
-        assert f1[full_cap] == 65
         assert inflate_into(raw_a.view_of(), def_opts, mut f2)? == 1
-        assert f2[full_cap] == 65
         assert inflate_zlib_with_scratch_into(zlib_a.view_of(), def_opts, mut sc, mut f3)? == 1
-        assert f3[full_cap] == 65
         assert inflate_zlib_into(zlib_a.view_of(), def_opts, mut f4)? == 1
-        assert f4[full_cap] == 65
+        for fv in [f1.view_of(), f2.view_of(), f3.view_of(), f4.view_of()] {
+            assert fv.len() == full_cap + 1
+            assert std.bytes.eq(fv[0..full_cap], pfx_x.view_of())
+            assert fv[full_cap] == 65
+        }
     }
     let (small_out, b600, hinted_out) = (Vec.with_capacity_u8(400), vec_u8_filled(600, 66), Vec.with_capacity_u8(64))
     assert inflate_with_scratch_into(deflate_level(b600.view_of(), 6), def_opts, mut sc, mut small_out)? == 600
     assert std.bytes.eq(small_out.view_of(), b600.view_of())
-    assert budget_inflate_double_scratch_raw(raw_a.view_of(), Options { max_out: 64, max_blocks: 4, size_hint: 16 }, mut sc, mut hinted_out)? == 1
+    assert budget_inflate_scratch_raw(raw_a.view_of(), Options { max_out: 64, max_blocks: 4, size_hint: 16 }, mut sc, mut hinted_out)? == 1
+    assert std.bytes.eq(hinted_out.view_of(), b"A")
     assert std.bytes.eq(inflate_into_exact(zlib_a.view_of(), 1, 4)?, b"A")
     let (ps3, pd3) = (prng_bytes(0x13d1_3768, 3_768), prng_bytes(0x13d2_3768, 3_768))
     fill_alpha_64(mut pd3)
     let (cs3, cd3) = (deflate_level(ps3.view_of(), 0), deflate_level(pd3.view_of(), 6))
+    assert cs3.len() > 384
+    assert ((cs3[0] >> 1) & 3) == 0
+    assert cd3.len() > 384
+    assert ((cd3[0] >> 1) & 3) == 2
     let (sc_t, sc_b, warm4) = (InflateScratch.new(), InflateScratch.new(), Vec.with_capacity_u8(4_096))
     let (ex3, cl3, ob4) = (Options { max_out: 3_768, size_hint: 3_768 }, Options { max_out: 3_768, size_hint: 10_000 }, Options { max_out: 4_096, size_hint: 4_096 })
     check_scratch_eq(.Raw, cs3.view_of(), ex3, ps3.view_of(), mut sc_t, mut warm4)?
     check_scratch_eq(.Raw, cd3.view_of(), ex3, pd3.view_of(), mut sc_t, mut warm4)?
     for (cv, pv, op) in [(cs3.view_of(), ps3.view_of(), ex3), (cd3.view_of(), pd3.view_of(), ex3), (cs3.view_of(), ps3.view_of(), cl3), (cd3.view_of(), pd3.view_of(), cl3)] {
         let to: Vec<u8> = Vec.with_capacity_u8(4_096)
-        assert inflate_scratch_zero_alloc(cv, op, mut sc_t, mut to)? == 3_768
+        assert budget_inflate_scratch_raw(cv, op, mut sc_t, mut to)? == 3_768
         assert std.bytes.eq(to.view_of(), pv)
     }
     let p4k = prng_bytes(0x2026_14b0, 4_096)
     fill_alpha_64(mut p4k)
     let (c4k, z4k) = (deflate_level(p4k.view_of(), 6), deflate_zlib_level(p4k.view_of(), 6))
+    assert c4k.len() > 400
+    assert ((c4k[0] >> 1) & 3) == 2
     check_scratch_eq(.Raw, c4k.view_of(), ob4, p4k.view_of(), mut sc_b, mut warm4)?
     for n in [1_055u64, 1_056, 1_057, 4_095, 4_096, 4_097] {
         let p = prng_bytes(0x2026_14c0 + n, n)
         fill_alpha_64(mut p)
         let (op, or, oz) = (Options { max_out: n, size_hint: n }, Vec.with_capacity_u8(n + 2), Vec.with_capacity_u8(n))
         or.push_bytes([0xaau8, 0xbb])
-        assert budget_inflate_scratch_dyn(deflate_level(p.view_of(), 6), op, mut sc_b, mut or)? == n
+        assert budget_inflate_scratch_raw(deflate_level(p.view_of(), 6), op, mut sc_b, mut or)? == n
+        assert or.len() == n + 2
+        assert std.bytes.eq(or.view_of()[0..2], [0xaau8, 0xbb])
         assert std.bytes.eq(or.view_of()[2..or.len()], p.view_of())
         assert budget_inflate_scratch_zlib(deflate_zlib_level(p.view_of(), 6), op, mut sc_b, mut oz)? == n
         assert std.bytes.eq(oz.view_of(), p.view_of())
     }
-    let p_sh = prng_bytes(0x2026_14d0, 800)
+    let (p_sh, p_st4) = (prng_bytes(0x2026_14d0, 800), prng_bytes(0x2026_14d1, 4_096))
     fill_alpha_64(mut p_sh)
-    let (c_sh, o_sh, o_st4, oe, o_after) = (deflate_level(p_sh.view_of(), 6), Vec.with_capacity_u8(800), Vec.with_capacity_u8(4_096), Vec.with_capacity_u8(4_100), Vec.with_capacity_u8(4_096))
+    let (c_sh, c_st4, o_sh, o_st4, oe, o_after) = (deflate_level(p_sh.view_of(), 6), deflate_level(p_st4.view_of(), 0), Vec.with_capacity_u8(800), Vec.with_capacity_u8(4_096), Vec.with_capacity_u8(4_100), Vec.with_capacity_u8(4_096))
     assert c_sh.len() > 384
-    assert budget_inflate_scratch_dyn(c_sh.view_of(), ob4, mut sc_b, mut o_sh)? == 800
-    assert budget_inflate_scratch_dyn(deflate_level(prng_bytes(0x2026_14d1, 4_096), 0), ob4, mut sc_b, mut o_st4)? == 4_096
+    assert ((c_sh[0] >> 1) & 3) == 2
+    assert budget_inflate_scratch_raw(c_sh.view_of(), ob4, mut sc_b, mut o_sh)? == 800
+    assert o_sh.len() == 800
+    assert std.bytes.eq(o_sh.view_of(), p_sh.view_of())
+    assert ((c_st4[0] >> 1) & 3) == 0
+    assert budget_inflate_scratch_raw(c_st4.view_of(), ob4, mut sc_b, mut o_st4)? == 4_096
+    assert o_st4.len() == 4_096
+    assert std.bytes.eq(o_st4.view_of(), p_st4.view_of())
     for over_n in [4_097u64, 5_151, 5_152] {
         let po = prng_bytes(0x2026_14e0 + over_n, over_n)
         fill_alpha_64(mut po)
@@ -2230,11 +2282,16 @@ test "InflateScratch reuse, CINFO refresh, bounce bounds, error recovery, and ze
         assert oe.len() == 1
         assert oe[0] == 0x11
     }
+    copy_into_u8(mut oe, [0x22u8])
     expect_err("bounce trunc", scratch_err(.Raw, c4k.view_of()[0..385], ob4, mut sc_b, mut oe), .Truncated)
+    assert oe.len() == 1
+    assert oe[0] == 0x22
     z4k[z4k.len() - 1] ^= 0xff
+    copy_into_u8(mut oe, [0x33u8])
     expect_err("bounce ck", scratch_err(.Zlib, z4k.view_of(), ob4, mut sc_b, mut oe), .ChecksumMismatch)
     assert oe.len() == 1
-    assert budget_inflate_scratch_dyn(c4k.view_of(), ob4, mut sc_b, mut o_after)? == 4_096
+    assert oe[0] == 0x33
+    assert budget_inflate_scratch_raw(c4k.view_of(), ob4, mut sc_b, mut o_after)? == 4_096
     assert std.bytes.eq(o_after.view_of(), p4k.view_of())
 }
 
@@ -2478,9 +2535,9 @@ test "deflate levels, text and random choice, multi-block, clamping, and append"
         let z0 = deflate_level(zeros.view_of(), 0)
         assert z0.len() == n + stored_block_count(n) * 5
         assert_raw_rt(z0.view_of(), zeros.view_of())?
-        for lv in [1u8, 3, 4, 6, 9] { deflate_check_max(zeros.view_of(), lv, (n - 1) / 200)? }
+        for lv in [1u8, 3, 4, 6, 9] { deflate_check_max(zeros.view_of(), lv, .Some((n - 1) / 200))? }
         let rnd = prng_bytes(0x9e37_79b9_7f4a_7c15 ^ n, n)
-        for lv in [0u8, 1, 3, 6, 9] { deflate_check_max(rnd.view_of(), lv, n + (n / 32_768 + 2) * 5)? }
+        for lv in [0u8, 1, 3, 6, 9] { deflate_check_max(rnd.view_of(), lv, .Some(n + (n / 32_768 + 2) * 5))? }
     }
     for p in [1u64, 2, 3, 7, 61, 258, 32_768, 32_769] {
         let buf: Vec<u8> = [(((i % p).wrapping_mul(131) ^ ((i % p) >> 7) ^ 0x5a) & 0xff).to_u8() for i in 0..(if p < 1_024 { 40_000 } else { p + 4_096 })]
@@ -2495,7 +2552,7 @@ test "deflate levels, text and random choice, multi-block, clamping, and append"
     for lv in [1u8, 3, 4, 6, 9] { assert_raw_rt(deflate_level(mix.view_of(), lv), mix.view_of())? }
     assert std.bytes.eq(deflate_level(mix.view_of(), 255), deflate_level(mix.view_of(), 9))
     assert std.bytes.eq(deflate(mix.view_of()), deflate_level(mix.view_of(), 6))
-    for n in [5u64, 4_096, 32_784, 40_000] { deflate_check_max(vec_u8_filled(n, 0xf7), 6, 0)? }
+    for n in [5u64, 4_096, 32_784, 40_000] { deflate_check_max(vec_u8_filled(n, 0xf7), 6, .None)? }
     let app: Vec<u8> = [((i * 19 + (i >> 4)) & 63).to_u8() for i in 0..12_000u64]
     for lv in [0u8, 1, 3, 4, 6, 9, 255] {
         let (rb, zb): (Vec<u8>, Vec<u8>) = ([0xde, 0xad, 0xbe], [0x01, 0x02])
@@ -2563,7 +2620,7 @@ test "deflate_into tier budgets, links_layout, and stored_block_count capacity" 
     for h in TINY_SAMPLES_HEX {
         let sample = hex(h)
         warm.clear()
-        budget_deflate_tiny(sample.view_of(), mut warm)
+        budget_deflate_into(sample.view_of(), mut warm)
         assert warm.len() == sample.len() + 2
         assert std.bytes.eq(inflate(warm.view_of(), Options.default())?, sample.view_of())
     }
@@ -2578,8 +2635,8 @@ test "deflate_into tier budgets, links_layout, and stored_block_count capacity" 
     let (warm2k, warm70) = (Vec.with_capacity_u8(2_048), Vec.with_capacity_u8(70_000))
     for n in [4u64, 64, 256, 257, 1_024] {
         let rep: Vec<u8> = [(32 + ((i * 5 + (i >> 4)) % 19)).to_u8() for i in 0..n]
-        check_deflate_budget(rep.view_of(), 0, mut warm2k, .Small)?
-        check_deflate_budget(prng_bytes(0x517c_c1b7_2722_0a95 ^ n, n), n + 5, mut warm2k, .Small)?
+        check_deflate_budget(rep.view_of(), .None, mut warm2k, .Small)?
+        check_deflate_budget(prng_bytes(0x517c_c1b7_2722_0a95 ^ n, n), .Some(n + 5), mut warm2k, .Small)?
     }
     for t in LINKS_TIERS {
         let (bits, heads, places) = links_layout(t.n)
@@ -2602,9 +2659,9 @@ test "deflate_into tier budgets, links_layout, and stored_block_count capacity" 
         let mix: Vec<u8> = [if (i & 255) < 48 { (97 + (i % 11)).to_u8() } else { rnd[i] } for i in 0..ts]
         for i in 0..32u64 { mix.push(mix[i]) }
         for i in 0..32u64 { mix.push(mix[ts / 2 + i]) }
-        check_deflate_budget(rep.view_of(), n - 1, mut warm70, .Heap)?
-        check_deflate_budget(rnd.view_of(), n + ((n + BLOCK - 1) / BLOCK) * 5, mut warm70, .Heap)?
-        check_deflate_budget(mix.view_of(), 0, mut warm70, .Heap)?
+        check_deflate_budget(rep.view_of(), .Some(n - 1), mut warm70, .Heap)?
+        check_deflate_budget(rnd.view_of(), .Some(n + ((n + BLOCK - 1) / BLOCK) * 5), mut warm70, .Heap)?
+        check_deflate_budget(mix.view_of(), .None, mut warm70, .Heap)?
     }
     for (n, want) in STORED_COUNTS { assert stored_block_count(n) == want }
     let sc = CompressScratch.new()
@@ -2626,7 +2683,6 @@ test "CompressScratch reuse, zero-alloc budgets, head isolation, and boundary pa
     let (sc, out, want) = (CompressScratch.new(), Vec.with_capacity_u8(128_000), Vec.with_capacity_u8(128_000))
     let (sm, mid, big) = (prng_bytes(0x1001, 512), prng_bytes(0x2002, 4_096), prng_bytes(0x3003, 65_536))
     for i in 0..65_536u64 { if (i & 31) < 20 { big[i] = ((i & 7) + 65).to_u8() } }
-    // Warm all level workspaces at the largest target size first.
     for lv in 0..10u8 {
         out.clear()
         let _ = deflate_level_with_scratch_into(big.view_of(), lv, mut sc, mut out)
@@ -2689,7 +2745,13 @@ test "CompressScratch reuse, zero-alloc budgets, head isolation, and boundary pa
         if n <= 64 { for lv in [1u8, 3, 4, 6, 9] { assert_level_parity(master.view_of()[0..n], lv, mut sc, mut out, mut want)? } }
         else { check_scratch_raw_rt(master.view_of()[0..n], 1, mut sc, mut out)? }
     }
-    for n in [255u64, 256, 257, 258, 259, 260, 1_023, 1_024, 1_025, 2_047, 2_048, 2_049, 4_087, 4_088, 4_095, 4_096, 4_097, 8_192, 16_383, 16_384, 16_385, 32_765, 32_766, 32_767, 32_768, 32_769, 33_006, 33_007, 33_008, 33_009, 33_022, 33_023, 33_024, 65_535, 65_536, 65_537] { for lv in 1..10u8 { assert_level_parity(master.view_of()[0..n], lv, mut sc, mut out, mut want)? } }
+    for n in [255u64, 256, 257, 258, 259, 260, 1_023, 1_024, 1_025, 2_047, 2_048, 2_049, 4_087, 4_088, 4_095, 4_096, 4_097, 8_192, 16_383, 16_384, 16_385, 32_767, 32_768, 32_769, 65_535, 65_536, 65_537] { for lv in 1..10u8 { assert_level_parity(master.view_of()[0..n], lv, mut sc, mut out, mut want)? } }
+    let short_master = prng_bytes(0x9988_7766_5544_3322, 33_024)
+    for i in 1_000..1_300u64 { short_master[i] = short_master[i - 128] }
+    for i in 32_700..short_master.len() { short_master[i] = short_master[i - 258] }
+    for n in [32_765u64, 32_766, 32_767, 33_006, 33_007, 33_008, 33_009, 33_022, 33_023, 33_024] {
+        for lv in [1u8, 3, 4, 5, 6, 8, 9] { assert_level_parity(short_master.view_of()[0..n], lv, mut sc, mut out, mut want)? }
+    }
     let (s48, s96, z40, ff40) = (prng_bytes(0x369c_258b, 48_000), prng_bytes(0x48c0_159d, 96_000), vec_u8_filled(40_000, 0), vec_u8_filled(40_000, 0xff))
     let rle50: Vec<u8> = [if (k / 16) % 2 == 0 { 0x11 } else { 0xee } for k in 0..50_000u64]
     let empty_b: [u8] = b""
@@ -2711,7 +2773,7 @@ test "L3 two_stretch lookahead regressions, ratio, slab guards, and shrink reuse
     for idx in 0..66u64 {
         let n = if idx < 65 { 16_385 + idx } else { 32_769 }
         for k in 0..16u64 { buf[k] = 0 }
-        if idx == 0 || idx == 65 { for k in 0..7u64 { buf[k] = ce_pfx[k] } }
+        if idx == 0 || idx == 65 { for k in 0..ce_pfx.len() { buf[k] = ce_pfx[k] } }
         else {
             let pfx = prng_bytes(0x5eed_c900_0001 + idx * 0x9e37_79b9, 3 + (idx % 10))
             for k in 0..pfx.len() { buf[k] = pfx[k] }
@@ -2909,7 +2971,7 @@ test "extend_match, extend_match_16, extend_match_32, and 15-bit L1 exact window
     }
     let (half, raw64) = (prng_bytes(0x7712_3456, WINDOW), Vec.with_capacity_u8(65_536))
     for _ in 0..2u64 { raw64.push_bytes(half.view_of()) }
-    deflate_check_max(raw64.view_of(), 1, 39_999)?
+    deflate_check_max(raw64.view_of(), 1, .Some(39_999))?
 }
 
 test "planned encoder links_add, tag layout, plan_run_both_4, periodic trim, and stored skip" {
@@ -2936,7 +2998,7 @@ test "planned encoder links_add, tag layout, plan_run_both_4, periodic trim, and
             rh[s] = (pos & 65_535).to_u16()
         }
         for i in 0..hsz { assert got_s[i] == rh[i] }
-        for i in 0..65_536u64 { assert got_s[hsz + i] == re[i] }
+        for i in 0..re.len() { assert got_s[hsz + i] == re[i] }
     }
     for i in 66_000..66_300u64 { data[i] = data[i - WINDOW] }
     let (sc, isc, z1, z2): (CompressScratch, InflateScratch, Vec<u8>, Vec<u8>) = (CompressScratch.new(), InflateScratch.new(), Vec.with_capacity_u8(80_000), [])
@@ -2976,32 +3038,53 @@ test "planned encoder links_add, tag layout, plan_run_both_4, periodic trim, and
         }
     }
     let pad_c: u32 = 0x1234_5678
+    let (ewant, dseen0): ([u32; 320], [u32; 320]) = ([0; 320], [0; 320])
     seen[319] = pad_c
     exp_seen[319] = pad_c
     eseen[319] = pad_c
-    let esteps: Vec<u64> = [97 + (i % 26) for i in 0..LINK_PART]
-    let (nat, ncnt) = {
-        let sm = lslab.slice_mut(0, LINK_PART)
-        let _ = plan_hurry_direct(PLAN_HERE, PLAN_HERE, PLAN_HERE, steps.view_of(), mut sm, 0, mut seen)
-        plan_hurry_direct(PLAN_HERE, PLAN_HERE, PLAN_HERE + LINK_PART, steps.view_of(), mut sm, 0, mut seen)
+    ewant[319] = pad_c
+    dseen0[319] = pad_c
+    let esteps: Vec<u64> = Vec.filled<u64>(LINK_PART, 0)
+    for i in 0..LINK_PART {
+        let b = 97 + (i % 26)
+        esteps[i] = b
+        ewant[b] += 1
     }
+    let (dnat0, dncnt0, nat, ncnt) = {
+        let sm = lslab.slice_mut(0, LINK_PART)
+        let (a0, c0) = plan_hurry_direct(PLAN_HERE, PLAN_HERE, PLAN_HERE, steps.view_of(), mut sm, 0, mut dseen0)
+        let (a1, c1) = plan_hurry_direct(PLAN_HERE, PLAN_HERE, PLAN_HERE + LINK_PART, steps.view_of(), mut sm, 0, mut seen)
+        (a0, c0, a1, c1)
+    }
+    assert dnat0 == PLAN_HERE
+    assert dncnt0 == 0
+    for i in 0..dseen0.len() - 1 { assert dseen0[i] == 0 }
+    assert dseen0[319] == pad_c
     assert nat == PLAN_HERE + LINK_PART
     assert ncnt == exp_toks.len()
     assert seen[318] == 0
     assert seen[319] == pad_c
     for i in 0..ncnt { assert lslab[i] == exp_toks[i] }
-    for i in 0..320u64 { assert seen[i] == exp_seen[i] }
+    for i in 0..seen.len() { assert seen[i] == exp_seen[i] }
+    for i in 0..LINK_PART { lslab[i] = 0 }
     let (enat, encnt) = {
         let sm = lslab.slice_mut(0, LINK_PART)
-        let r = plan_hurry_edge(LINK_PART, 0, 0, LINK_PART, esteps.view_of(), mut sm, 0, mut eseen)
-        esteps[0] = pack_match(3, 0, 1).to_u64()
-        assert plan_hurry_edge(LINK_PART, 0, 0, LINK_PART, esteps.view_of(), mut sm, 0, mut eseen) == (0, 0)
-        r
+        plan_hurry_edge(LINK_PART, 0, 0, LINK_PART, esteps.view_of(), mut sm, 0, mut eseen)
     }
     assert enat == LINK_PART
     assert encnt == LINK_PART
+    for i in 0..LINK_PART { assert lslab[i] == esteps[i].to_u32() }
+    for i in 0..eseen.len() { assert eseen[i] == ewant[i] }
     assert eseen[318] == 0
     assert eseen[319] == pad_c
+    esteps[0] = pack_match(3, 0, 1).to_u64()
+    let (bnat, bncnt) = {
+        let sm = lslab.slice_mut(0, LINK_PART)
+        plan_hurry_edge(LINK_PART, 0, 0, LINK_PART, esteps.view_of(), mut sm, 0, mut eseen)
+    }
+    assert bnat == 0
+    assert bncnt == 0
+    for i in 0..eseen.len() { assert eseen[i] == ewant[i] }
     let canary: u64 = 0x1234_5678_9abc_def0
     let (win, leads, tbl, rnd) = (vec_u8_filled(PLAN_WINDOW, 0x33), Vec.filled<u32>(4 * LINK_PART, 0), Vec.filled<u64>(PLAN_TABLE + 1, canary), prng_bytes(0x9e37_79b9_7f4a_7c15, 1_024))
     let earlier: Vec<u16> = [((k + 255) & 255).to_u16() for k in 0..256u64]
@@ -3013,6 +3096,7 @@ test "planned encoder links_add, tag layout, plan_run_both_4, periodic trim, and
     assert tbl[PLAN_COSTS] == 0
     assert tbl[PLAN_COSTS + 258] == 0
     assert tbl[PLAN_COSTS + 259] == canary
+    assert tbl[PLAN_STEPS] == canary
     assert tbl[PLAN_TABLE] == canary
     for k in 0..1_024u64 { win[PLAN_HERE - 256 + k] = rnd[k] }
     for k in 64..128u64 { win[PLAN_HERE + k] = win[PLAN_HERE + k - 32] }
@@ -3095,7 +3179,7 @@ test "planned encoder links_add, tag layout, plan_run_both_4, periodic trim, and
     let (rgba, sent, px): (Vec<u8>, Vec<u8>, [u8; 4]) = (vec_u8_filled(20 * 7_681, 0), vec_u8_filled(20 * 7_681, 0xf7), [42, 128, 213, 255])
     for r in 0..20u64 {
         sent[r * 7_681] = 2
-        for x in 0..1_920u64 { for c in 0..4u64 { rgba[r * 7_681 + 1 + x * 4 + c] = px[c] } }
+        for x in 0..1_920u64 { for c in 0..px.len() { rgba[r * 7_681 + 1 + x * px.len() + c] = px[c] } }
     }
     let rl6 = deflate_zlib_level(rgba.view_of(), 6)
     assert rl6.len() <= deflate_zlib_level(rgba.view_of(), 5).len() + 64
@@ -3103,22 +3187,23 @@ test "planned encoder links_add, tag layout, plan_run_both_4, periodic trim, and
     assert std.bytes.eq(inflate_zlib(deflate_zlib_level(sent.view_of(), 6), Options.default())?, sent.view_of())
     for n in [65u64, 65_535, 65_536, 69_632, 69_640, 131_071, 262_144] {
         let (p, opt_s) = (prng_bytes(0x13a5_0000 ^ n, n), n + ((n - 1) / 65_535 + 1) * 5)
-        for lv in [6u8, 9] { deflate_check_max(p.view_of(), lv, if n > 65 { opt_s + 15 } else { 0 })? }
+        let max_len: Option<u64> = if n > 65 { .Some(opt_s + 15) } else { .None }
+        for lv in [6u8, 9] { deflate_check_max(p.view_of(), lv, max_len)? }
     }
     let (mx, rr) = (prng_bytes(0x2026_1301, 120_000), prng_bytes(0x2026_1303, 131_072))
     for i in 0..32_768u64 { mx.push((65 + ((i * 7 + (i >> 4)) & 15)).to_u8()) }
     mx.push_bytes(prng_bytes(0x2026_1302, 80_000))
-    for lv in [6u8, 9] { deflate_check_max(mx.view_of(), lv, mx.len() - 10_001)? }
+    for lv in [6u8, 9] { deflate_check_max(mx.view_of(), lv, .Some(mx.len() - 10_001))? }
     for i in 0..8_192u64 { rr.push(rr[114_688 + i]) }
     rr.push_bytes(prng_bytes(0x2026_1304, 65_536))
     let lo_r = prng_bytes(0x2026_1305, 65_536)
     let u16p: Vec<u8> = [if (i & 1) == 0 { lo_r[i >> 1] } else { 0x42 } for i in 0..131_072u64]
-    deflate_check_max(rr.view_of(), 6, rr.len() - 6_001)?
-    deflate_check_max(u16p.view_of(), 6, u16p.len() - 40_001)?
+    deflate_check_max(rr.view_of(), 6, .Some(rr.len() - 6_001))?
+    deflate_check_max(u16p.view_of(), 6, .Some(u16p.len() - 40_001))?
     for blk_len in [4_097u64, 4_095] {
         let (b, blk) = (prng_bytes(0x2026_13f0 ^ blk_len, 40_960), prng_bytes(0x2026_13e0 ^ blk_len, blk_len))
         for _ in 0..6u64 { b.push_bytes(blk.view_of()) }
-        deflate_check_max(b.view_of(), 6, 40_960 + (blk_len * 6 * 65) / 100 - 1)?
+        deflate_check_max(b.view_of(), 6, .Some(40_960 + (blk_len * 6 * 65) / 100 - 1))?
     }
 }
 
@@ -3147,7 +3232,7 @@ test "13-bit and 14-bit slab matchers, inline histogram, and emit_pairs_64k pari
     assert call_slab_matcher(.Pairs8_14, data.view_of(), 0, 32, ONE_KEY6, mut slab64, 65_535, 16_704) == (0, 16_704)
     check_slab_guards(.Pairs2_14, data.view_of(), ONE_KEY6, mut slab64, SLAB_2_14_GUARDS)
     check_slab_guards(.Pairs8_14, data.view_of(), ONE_KEY6, mut slab64, SLAB_8_14_GUARDS)
-    for i in 0..65_536u64 { assert slab64[i] == g32 }
+    for i in 0..slab64.len() { assert slab64[i] == g32 }
     let seen_g: [u32; 320] = [g32; 320]
     assert call_2_13(data.view_of(), 0, 32, mut ent8, 8_191, mut tok1k, 1_024, 0, mut seen_g) == (0, 0)
     assert call_2_13(data.view_of(), 0, 32, mut ent8, 8_192, mut tok1k, 1_023, 0, mut seen_g) == (0, 0)
@@ -3192,8 +3277,8 @@ test "13-bit and 14-bit slab matchers, inline histogram, and emit_pairs_64k pari
     assert ak5 == ar5
     assert ck5 == cr5
     for i in 0..cr5 { assert tok1k[i] == tok2[i] }
-    for i in 0..320u64 { assert sk5[i] == sr5[i] }
-    for i in 0..8_192u64 { assert ent8[i] == ent16[i] }
+    for i in 0..sk5.len() { assert sk5[i] == sr5[i] }
+    for i in 0..ent8.len() { assert ent8[i] == ent16[i] }
     for (s_at, s_stop, need_d1) in [(384u64, 640u64, DistOneCheck.Any), (880, 1_024, .Required)] {
         fill_u32(mut ent16, 0)
         fill_u32(mut slab64, 0)
@@ -3220,13 +3305,13 @@ test "13-bit and 14-bit slab matchers, inline histogram, and emit_pairs_64k pari
         let pb = prng_bytes(0x1357_2468_ace0_bdf1 ^ mlen, 1_024)
         plant_match(mut pb, 384, 64, mlen)
         while hash_slot_bare(pb.view_of(), 383, ONE_KEY6, 50, 16_383).0 == hash_slot_bare(pb.view_of(), 384, ONE_KEY6, 50, 16_383).0 || hash_slot_bare(pb.view_of(), 383, ONE_KEY5, 51, 8_191).0 == hash_slot_bare(pb.view_of(), 384, ONE_KEY5, 51, 8_191).0 { pb[383] = pb[383].wrapping_add(1) }
-        check_bare_triplet(pb.view_of(), 384, 384, 320, mlen, mut slab64, mut slab8, mut ent8, mut tok1k)
+        check_bare_triplet(pb.view_of(), 384, [384u64], 320, mlen, mut slab64, mut slab8, mut ent8, mut tok1k)
     }
-    let rbuf = prng_bytes(0x7a7a_0102_0304_0506, 256)
+    let (rbuf, no_seeds): (Vec<u8>, [u64; 0]) = (prng_bytes(0x7a7a_0102_0304_0506, 256), [])
     for j in 0..64u64 { rbuf[64 + j] = 0x7a }
     rbuf[63] = 0x55
     rbuf[128] = 0x33
-    check_bare_triplet(rbuf.view_of(), 65, 0, 1, 63, mut slab64, mut slab8, mut ent8, mut tok1k)
+    check_bare_triplet(rbuf.view_of(), 65, no_seeds, 1, 63, mut slab64, mut slab8, mut ent8, mut tok1k)
     for tlen in [3u64, 4, 15, 16, 17] {
         let tb = prng_bytes(0x9988_7766_5544_3322 ^ tlen, 256)
         for j in 0..tlen { tb[239 + j] = tb[32 + j] }
@@ -3235,7 +3320,7 @@ test "13-bit and 14-bit slab matchers, inline histogram, and emit_pairs_64k pari
         while bare_238_busy(tb.view_of(), s6p, s5p) { tb[238] = tb[238].wrapping_add(1) }
         let (s6a, s5a) = (hash_slot_bare(tb.view_of(), 238, ONE_KEY6, 50, 16_383).0, hash_slot_bare(tb.view_of(), 238, ONE_KEY5, 51, 8_191).0)
         while bare_237_busy(tb.view_of(), s6p, s5p, s6a, s5a) { tb[237] = tb[237].wrapping_add(1) }
-        check_bare_triplet(tb.view_of(), 238, 239, 207, tlen, mut slab64, mut slab8, mut ent8, mut tok1k)
+        check_bare_triplet(tb.view_of(), 238, [239u64], 207, tlen, mut slab64, mut slab8, mut ent8, mut tok1k)
     }
     let (sc, cs, cu, wbuf) = (CompressScratch.new(), Vec.with_capacity_u8(128_000), Vec.with_capacity_u8(128_000), prng_bytes(0x9e37_79b9_7f4a_7c15, 34_000))
     check_scratch_raw_rt(mbuf.view_of(), 1, mut sc, mut cs)?
@@ -3303,16 +3388,23 @@ test "16-bit slab matchers, rehash handoff, lazy deferral, and wide16 dispatch" 
     assert call_slab_matcher(.Pairs8_16, dv, 0, 16, k6, mut slab, 131_071, 65_856) == (0, 65_856)
     check_slab_guards(.Pairs2_16, dv, k6, mut slab, SLAB_2_16_GUARDS)
     check_slab_guards(.Pairs8_16, dv, k6, mut slab, SLAB_8_16_GUARDS)
-    for i in 0..131_072u64 { assert slab[i] == sent }
-    call_rehash_16(rv[0..15], 0, 8, k4, mut slab, 65_536)
-    for i in 0..65_536u64 { assert slab[i] == sent }
-    call_rehash_16(rv[0..16], 0, 8, k4, mut slab, 65_536)
-    for p in [0u64, 2, 4, 6] { assert slab[hash_slot_16(rv, p, k4).0] == hash_slot_16(rv, p, k4).1 }
+    for i in 0..slab.len() { assert slab[i] == sent }
+    let rehash_want: Vec<u32> = Vec.filled<u32>(65_536, sent)
+    call_rehash_16(rv[0..15], 0, 8, k4, mut slab, rehash_want.len())
+    for i in 0..rehash_want.len() { assert slab[i] == sent }
+    for p in [0u64, 2, 4, 6] {
+        let (s, v) = hash_slot_16(rv, p, k4)
+        rehash_want[s] = v
+    }
+    fill_u32(mut slab, sent)
+    call_rehash_16(rv[0..16], 0, 8, k4, mut slab, rehash_want.len())
+    for i in 0..rehash_want.len() { assert slab[i] == rehash_want[i] }
     let (rs8, rv8) = hash_slot_16(rv, 8, k4)
-    assert slab[rs8] == sent
-    call_rehash_16(rv[0..17], 0, 9, k4, mut slab, 65_536)
-    assert slab[rs8] == rv8
-    for (m, data_v, off, wa, wo) in [(SlabMatcher.Pairs2_16, d34.view_of(), 65_856u64, 2u64, 65_857u64), (SlabMatcher.Pairs2_16, d34.view_of(), 128_320, 2, 128_321), (SlabMatcher.Pairs8_16, d18.view_of(), 65_856, 8, 65_860), (SlabMatcher.Pairs8_16, d18.view_of(), 128_832, 8, 128_836)] {
+    rehash_want[rs8] = rv8
+    fill_u32(mut slab, sent)
+    call_rehash_16(rv[0..17], 0, 9, k4, mut slab, rehash_want.len())
+    for i in 0..rehash_want.len() { assert slab[i] == rehash_want[i] }
+    for (m, data_v, off, wa, wo) in [(SlabMatcher.Pairs2_16, d34.view_of(), 65_856u64, 2u64, 65_857u64), (.Pairs2_16, d34.view_of(), 128_320, 2, 128_321), (.Pairs8_16, d18.view_of(), 65_856, 8, 65_860), (.Pairs8_16, d18.view_of(), 128_832, 8, 128_836)] {
         fill_u32(mut slab, 0)
         {
             let sm = slab.slice_mut(0, 131_072)
@@ -3385,7 +3477,7 @@ test "16-bit slab matchers, rehash handoff, lazy deferral, and wide16 dispatch" 
     for _ in 0..2u64 { raw64.push_bytes(half.view_of()) }
     for add in [0u64, 1] {
         if add == 1 { raw64.push(half[0]) }
-        deflate_check_max(raw64.view_of(), 1, 39_999)?
+        deflate_check_max(raw64.view_of(), 1, .Some(39_999))?
     }
     while WINDOW + unit * 6 + 6 <= 65_536 {
         let (pos, w) = (WINDOW + unit * 6, unit & 255)
@@ -3394,7 +3486,7 @@ test "16-bit slab matchers, rehash handoff, lazy deferral, and wide16 dispatch" 
         unit += 1
     }
     for seg in 0..4u64 { for j in 0..4_096u64 { mix[65_536 + seg * 8_192 + j] = (((j % 13) * 19 + 65) & 255).to_u8() } }
-    deflate_check_max(mix.view_of(), 1, 79_999)?
+    deflate_check_max(mix.view_of(), 1, .Some(79_999))?
 }
 
 test "deflate round-trip, scratch parity, zlib parity, and determinism model" (seed: u64) {
