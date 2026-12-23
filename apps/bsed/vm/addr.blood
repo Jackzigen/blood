@@ -125,7 +125,16 @@ priv fn vm_open_range(prog: Program, mut st: VmState, a2: AddrKind, slot: u64) -
             }
             MatchKind.Inside
         },
-        .Step { .. } => {
+        .Step { first, step } => {
+            // A step-0 end address closes like a plain line number, matching GNU.
+            if step == 0u64 {
+                if first <= st.line_num {
+                    st.range_states[slot].active = false
+                    return MatchKind.End
+                }
+                st.range_states[slot].end_line = first
+                return MatchKind.Inside
+            }
             let hit: bool = vm_match_single(prog, mut st, a2)?
             if hit {
                 st.range_states[slot].active = false
@@ -165,7 +174,23 @@ priv fn vm_close_range(prog: Program, mut st: VmState, a2: AddrKind, slot: u64) 
             }
             MatchKind.Inside
         },
-        .Step { .. } | .Regex { .. } => {
+        .Step { step, .. } => {
+            // A step-0 end address closes like a plain line number, matching GNU.
+            if step == 0u64 {
+                if st.line_num >= st.range_states[slot].end_line {
+                    st.range_states[slot].active = false
+                    return MatchKind.End
+                }
+                return MatchKind.Inside
+            }
+            let hit: bool = vm_match_single(prog, mut st, a2)?
+            if hit {
+                st.range_states[slot].active = false
+                return MatchKind.End
+            }
+            MatchKind.Inside
+        },
+        .Regex { .. } => {
             let hit: bool = vm_match_single(prog, mut st, a2)?
             if hit {
                 st.range_states[slot].active = false

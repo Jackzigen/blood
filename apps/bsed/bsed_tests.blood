@@ -520,6 +520,16 @@ test "N,M ranges, reversed ranges, and the 0,/re/ range" {
     }
 }
 
+test "N,M~0 step-zero ranges close like plain line ranges" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc } {
+        assert run_sed("5,3~0d", "1\n2\n3\n4\n5\n6\n7\n", false, false)? == "1\n2\n3\n4\n6\n7\n"
+        assert run_sed("3,3~0d", "1\n2\n3\n4\n5\n", false, false)? == "1\n2\n4\n5\n"
+        assert run_sed("2,4~0d", "1\n2\n3\n4\n5\n", false, false)? == "1\n5\n"
+        assert run_sed("2,4~0p", "1\n2\n3\n4\n5\n", true, false)? == "2\n3\n4\n"
+        assert run_sed("2,3~0d", "1\n2\n3\n4\n5\n", false, false)? == "1\n4\n5\n"
+    }
+}
+
 test "relative ranges addr,+N and addr,~N end where they should" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc } {
         assert run_sed("2,+1d", "1\n2\n3\n4\n", false, false)? == "1\n4\n"
