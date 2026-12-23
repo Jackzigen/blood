@@ -2003,7 +2003,18 @@ test "index" {
 }
 """
 
-priv fn run_view_array_test(mut disk: blood.drive_core.Disk, db: str, dir: str, mut std_lib: QueryStd, std_id: blood.emit.BinaryIdentity, engine: blood.runner.TestEngine) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, std.os.Errno } {
+priv fn run_view_array_test(
+    mut disk: blood.drive_core.Disk,
+    db: str,
+    dir: str,
+    mut std_lib: QueryStd,
+    std_id: blood.emit.BinaryIdentity,
+    engine: blood.runner.TestEngine,
+) needs {
+    std.os.Libc, std.sys.Fs, std.sys.Process, std.r#test.Asserts,
+} fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, std.os.Errno,
+} {
     let req = TestRequest { targets: ["src/repro_tests.blood"], engine, release: engine is .Release }
     let inv = tgt_inv(db, .Test { req: req.clone() })
     let receipt = k2_test_checkout(mut disk, inv, req, dir, dir, mut std_lib, std_id, mut tgt_profile())?
@@ -2019,6 +2030,7 @@ test "drive e2e: calls returning [view str; N] and sret view aggregates pass dev
         let saved_env = bp_save_env([
             "BLOOD_DEV_BACKEND",
             "BLOOD_DEV_STANDALONE",
+            "BLOOD_NATIVE_TARGET",
             "BLOOD_NO_VERDICT_CACHE",
             "BLOOD_DEV_STRICT",
             "BLOOD_TEST_VM",
@@ -2032,6 +2044,7 @@ test "drive e2e: calls returning [view str; N] and sret view aggregates pass dev
         defer { bp_restore_env(saved_env) }
         bp_unsetenv("BLOOD_DEV_BACKEND")
         bp_unsetenv("BLOOD_DEV_STANDALONE")
+        bp_unsetenv("BLOOD_NATIVE_TARGET")
         bp_unsetenv("BLOOD_DEV_STRICT")
         bp_unsetenv("BLOOD_TEST_VM")
         bp_unsetenv("BLOOD_DEV_JIT")
@@ -2077,17 +2090,20 @@ test "drive e2e: calls returning [view str; N] and sret view aggregates pass dev
         assert blood.drive_core.exit_code(rel_out.status) == 0
 
         // Explicitly select and strictly enforce the host's direct dev backend (no LLVM fallback).
-        let direct_backend: str = if blood.dev_x64.supported() {
-            "x64"
+        let host = blood.drive_core.host_target_triple()
+        let direct_backend: Option<str> = if blood.dev_x64.supported() {
+            .Some("x64")
         } else if std.os.macos() {
-            "arm64"
+            .Some("arm64")
         } else {
-            ""
+            .None
         }
-        if direct_backend != "" {
-            blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", direct_backend)
-            let direct_bin = "$dir/repro-dev-$direct_backend"
-            if qv2_native(.Build { entry: "repro.main", out: direct_bin.clone(), dev: true }, blood.drive_core.host_target_triple()) {
+        if direct_backend is .Some(backend) {
+            blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", backend)
+            let direct_bin = "$dir/repro-dev-$backend"
+            let can_native = qv2_native(.Build { entry: "repro.main", out: direct_bin.clone(), dev: true }, host)
+            if host == "x86_64-unknown-linux-gnu" || host == "aarch64-apple-darwin" { assert can_native }
+            if can_native {
                 blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
                 run_view_array_test(mut disk, db, dir, mut std_lib, std_id, .Native)?
                 k2_build_expect_ok_std(dir, db, .Build { entry: "repro.main", out: direct_bin.clone(), dev: true, no_fallback: true }, mut std_lib, std_id)?

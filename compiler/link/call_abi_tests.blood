@@ -597,6 +597,8 @@ test "call ABI: returned sret aggregates over duplicate-interned views and calla
     assert compiler.return_abi(m, mut memo, arr2_fn_a) is .Sret { .. }
     assert compiler.return_abi(m, mut memo, arr2_clo_a) is .Sret { .. }
     assert compiler.return_abi(m, mut memo, pair_s_a) is .Sret { .. }
+    assert compiler.return_abi(m, mut memo, arr4_u64) is .Sret { size: 32, align: 8, .. }
+    assert compiler.return_abi(m, mut memo, tup_str_u64) is .Sret { size: 32, align: 8, .. }
     assert compiler.ret_abi_matches(m, .Coerced, .Coerced)
 
     // Sibling parameter ABI checks accept duplicate-interned sret aggregates across conventions.
