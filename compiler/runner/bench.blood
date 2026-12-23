@@ -168,7 +168,7 @@ pub fn bench_check_fn_sig(def: blood.Def, targets: [blood.ingest.Target], benche
     if !ret_ok { return BenchSigCheck.WrongSig { why: "return type must be `u64`" } }
     if func.errors.len() > 0 { return BenchSigCheck.WrongSig { why: "benchmark function cannot declare `fails`" } }
     if func.pre.len() > 0 { return BenchSigCheck.WrongSig { why: "benchmark function cannot declare `requires`" } }
-    if func.services.len() > 0 { return BenchSigCheck.NeedsServices }
+    if func.services.len() > 0 { return .NeedsServices }
     BenchSigCheck.Ok
 }
 
