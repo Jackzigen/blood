@@ -1,0 +1,44 @@
+/// Regression tests for the checklist example's progress bar: the fill must stay a
+/// fixed fraction of the track at any window width, not stop at the 344 pt length
+/// taken from the default window size.
+namespace ui.checklist
+
+fn node_width(w: ui.Scene<Msg>, id: ui.Id) -> f32 {
+    let .Some(ix) = w.slab.shown.find(id) else { return -1.0 }
+    w.slab.shown.presented[ix].w
+}
+
+test "checklist progress fill tracks the track width" {
+    let track = ui.key("root").child("top").child("bar")
+    let fill = track.child("fill")
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+
+    // The default window: track is 400 - 2 x 28 padding, fill is 3 of 4.
+    let w400 = ui.Scene.open<Msg>(64, 400.0, 350.0)
+    let _ = w400.step_with(State {}, mut sh, text, draw)
+    assert node_width(w400, track) == 344.0
+    assert std.f32.abs(node_width(w400, fill) - 258.0) < 0.01
+
+    // A wider window: the fill must grow with the track, not stay at 344 pt.
+    let w1270 = ui.Scene.open<Msg>(65, 1270.0, 350.0)
+    let _ = w1270.step_with(State {}, mut sh, text, draw)
+    assert node_width(w1270, track) == 1214.0
+    assert std.f32.abs(node_width(w1270, fill) - 910.5) < 0.01
+}
+
+test "checklist progress fill completes at four of four" {
+    let track = ui.key("root").child("top").child("bar")
+    let fill = track.child("fill")
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+
+    let all_done = State {}
+    for i in 0..4u64 { all_done.done[i] = true }
+
+    let w = ui.Scene.open<Msg>(64, 1270.0, 350.0)
+    let _ = w.step_with(all_done, mut sh, text, draw)
+    let tw = node_width(w, track)
+    assert tw == 1214.0
+    assert std.f32.abs(node_width(w, fill) - tw) < 0.01
+}
