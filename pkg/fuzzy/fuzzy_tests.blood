@@ -26,7 +26,13 @@ priv struct FoldOfPin { priv mode: CaseMode, priv needle: str, priv want: CaseFo
 
 @derive(Copy) priv struct BadUtf8Pin { priv bytes: [u8; 4], priv len: u64 }
 
-priv struct TermPin { priv kind: TermKind, priv neg: bool, priv text: str }
+/// Fold-partner equivalence class or UTF-8 validity tag for a generated symbol slice.
+@derive(Copy, Eq)
+priv enum SymRole { Plain, FoldA, FoldS, FoldK, FoldE, FoldSharpS, FoldAlpha, Invalid }
+
+/// One generated symbol slice paired with its fold-partner or validity role.
+@derive(Copy)
+priv struct Sym { priv bytes: [u8], priv role: SymRole }
 
 priv struct TokenPin { priv query: str, priv at: u64, priv want: Option<QueryToken> }
 
@@ -47,6 +53,33 @@ priv fn repeat_bytes(count: u64, unit: [u8], tail: [u8]) -> std.bytes.Bytes {
 
 priv fn repeat_str(count: u64, unit: str, tail: str) -> str {
     std.text.from_utf8_lossy(repeat_bytes(count, unit, tail).view_of())
+}
+
+/// Appends `sym.bytes` or, for fold-partner roles, a random symbol from `syms` with the same role.
+priv fn push_fold_partner(mut t: std.Tape, syms: [Sym], sym: Sym, mut out: Vec<u8>) {
+    if sym.role is .Plain || sym.role is .Invalid {
+        for b in sym.bytes { out.push(b) }
+        return
+    }
+    let count = 0u64
+    for s in syms {
+        if s.role == sym.role { count += 1 }
+    }
+    if count == 0 {
+        for b in sym.bytes { out.push(b) }
+        return
+    }
+    let want = t.pick(count)
+    let seen = 0u64
+    for s in syms {
+        if s.role == sym.role {
+            if seen == want {
+                for b in s.bytes { out.push(b) }
+                return
+            }
+            seen += 1
+        }
+    }
 }
 
 priv fn repeat_pair(pairs: u64, a: u8, b: u8, flip_at: u64, extra: u8) -> str {
@@ -172,31 +205,41 @@ priv fn match_eq(a: Option<Match>, b: Option<Match>) -> bool {
 priv fn assert_ranked_eq(label: str, got: [Ranked], want: [Ranked]) needs { std.r#test.Asserts } {
     std.r#test.assert_msg(got.len() == want.len(), "${label}: len ${got.len()} != ${want.len()}")
     for i in 0..got.len() {
-        std.r#test.assert_msg(
-            got[i].index == want[i].index && got[i].score == want[i].score,
-            "${label}: row ${i} (${got[i].index}, ${got[i].score}) != (${want[i].index}, ${want[i].score})",
-        )
+        std.r#test.assert_msg(got[i].index == want[i].index, "${label}: row ${i} index ${got[i].index} != ${want[i].index}")
+        std.r#test.assert_msg(got[i].score == want[i].score, "${label}: row ${i} score ${got[i].score} != ${want[i].score}")
+    }
+}
+
+priv fn assert_single_rank(mut m: Matcher, qs: str, hs: str, one: [str]) needs { std.r#test.Asserts } {
+    let want = m.score_only(qs, hs)
+    let ranked = m.rank_lines(qs, one, 0, .Fuzzy)
+    match want {
+        .Some(ws) => {
+            assert ranked.len() == 1
+            assert ranked[0].index == 0
+            assert ranked[0].score == ws
+        },
+        .None => assert ranked.len() == 0,
     }
 }
 
 priv fn assert_scan_hits_eq(label: str, got: [ScanHit], want: [ScanHit]) needs { std.r#test.Asserts } {
     std.r#test.assert_msg(got.len() == want.len(), "${label}: len ${got.len()} != ${want.len()}")
     for i in 0..got.len() {
-        std.r#test.assert_msg(
-            got[i].start == want[i].start && got[i].len_cr == want[i].len_cr && got[i].score == want[i].score,
-            "${label}: hit ${i} mismatch",
-        )
+        std.r#test.assert_msg(got[i].start == want[i].start, "${label}: hit ${i} start ${got[i].start} != ${want[i].start}")
+        std.r#test.assert_msg(got[i].len_cr == want[i].len_cr, "${label}: hit ${i} len_cr ${got[i].len_cr} != ${want[i].len_cr}")
+        std.r#test.assert_msg(got[i].score == want[i].score, "${label}: hit ${i} score ${got[i].score} != ${want[i].score}")
     }
 }
 
-priv fn assert_terms(label: str, query: str, mode: QueryMode, want: [TermPin]) needs { std.r#test.Asserts } {
+priv fn assert_terms(label: str, query: str, mode: QueryMode, want: [Term]) needs { std.r#test.Asserts } {
     let got = parse_terms(query, mode)
     std.r#test.assert_msg(got.len() == want.len(), "${label}: len ${got.len()} != ${want.len()}")
     for i in 0..got.len() {
-        std.r#test.assert_msg(
-            term_kind_tag(got[i].kind) == term_kind_tag(want[i].kind) && got[i].negate == want[i].neg,
-            "${label}: term ${i} kind/negate mismatch",
-        )
+        let gk = term_kind_tag(got[i].kind)
+        let wk = term_kind_tag(want[i].kind)
+        std.r#test.assert_msg(gk == wk, "${label}: term ${i} kind ${gk} != ${wk}")
+        std.r#test.assert_msg(got[i].negate == want[i].negate, "${label}: term ${i} negate ${got[i].negate} != ${want[i].negate}")
         std.r#test.assert_eq_str("${label}[${i}]", got[i].text, want[i].text)
     }
 }
@@ -257,13 +300,15 @@ priv fn brute_ascii(needle: [u8], hay: [u8], cf: CaseFold, ni: u64, start: u64, 
     best
 }
 
-/// Independent scalar O(n * w) Gotoh DP for ASCII inputs, verified against `brute_ascii`.
+/// Whether `assert_ascii_parity` also compares against `ref_dp_ascii` or only checks internal parity.
 @derive(Copy)
 priv enum ParityCheck { Exact, Internal }
 
+/// Whether `assert_unicode_parity` also cross-checks `ref_dp_unicode_units` against `brute_unicode`.
 @derive(Copy)
 priv enum BruteCheck { WithBrute, OracleOnly }
 
+/// Independent scalar O(n * w) Gotoh DP for ASCII inputs, verified against `brute_ascii`.
 priv fn ref_dp_ascii(needle: [u8], hay: [u8], cf: CaseFold) -> Option<i64> {
     let fold = cf is .Fold
     let n = needle.len()
@@ -359,28 +404,59 @@ priv fn assert_ascii_parity(mut m: Matcher, needle: [u8], hay: [u8], check: Pari
     }
 }
 
+/// Decoded UTF-8 units with raw/folded codepoints, byte spans, and leading boundary bonuses.
+priv struct DecodedUnits {
+    priv raw: Vec<u32>,
+    priv folded: Vec<u32>,
+    priv widths: Vec<u64>,
+    priv offsets: Vec<u64>,
+    priv ends: Vec<u64>,
+    priv bonuses: Vec<i64>,
+}
+
+/// Decodes `bytes` once into UTF-8 units shared by `ref_dp_unicode`, `brute_unicode`, and rescoring.
+priv fn decode_unicode_units(bytes: [u8], cf: CaseFold) -> DecodedUnits {
+    let fold = cf is .Fold
+    let raw: Vec<u32> = []
+    let folded: Vec<u32> = []
+    let widths: Vec<u64> = []
+    let offsets: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let bonuses: Vec<i64> = []
+    let i = 0u64
+    while i < bytes.len() {
+        let u = decode_utf8_unit(bytes, i)
+        raw.push(u.code)
+        folded.push(if fold { fold_unit(u.code) } else { u.code })
+        widths.push(u.len)
+        offsets.push(i)
+        ends.push(i + u.len)
+        bonuses.push(if raw.len() == 1 { boundary_bonus_utf8(bytes, i) } else { boundary_after_unit(raw[raw.len() - 2], u.code) })
+        i += u.len
+    }
+    DecodedUnits { raw, folded, widths, offsets, ends, bonuses }
+}
+
 /// Exhaustive scalar oracle over decoded UTF-8 units (used to cross-check `ref_dp_unicode`).
 priv fn brute_unicode(
-    nr: [u32], nf: [u32], nw: [u64],
-    hr: [u32], hf: [u32], hoff: [u64], hbon: [i64],
-    cf: CaseFold, ni: u64, hi: u64, prev_h: Option<u64>, acc: i64,
+    nu: DecodedUnits, hu: DecodedUnits, cf: CaseFold, ni: u64, hi: u64, prev_h: Option<u64>, acc: i64,
 ) -> Option<i64> {
-    if ni == nr.len() { return .Some(acc) }
+    if ni == nu.raw.len() { return .Some(acc) }
     let fold = cf is .Fold
     let best: Option<i64> = .None
-    for c in hi..hr.len() {
-        if hf[c] == nf[ni] {
-            let base_s = unit_base_score(nw[ni], fold, hr[c] == nr[ni])
+    for c in hi..hu.raw.len() {
+        if hu.folded[c] == nu.folded[ni] {
+            let base_s = unit_base_score(nu.widths[ni], fold, hu.raw[c] == nu.raw[ni])
             let step = match prev_h {
-                .None => hbon[c] + base_s,
+                .None => hu.bonuses[c] + base_s,
                 .Some(ph) => if c == ph + 1 {
                     BONUS_CONSECUTIVE + base_s
                 } else {
-                    let gap = (hoff[c] - hoff[ph + 1]).to_i64()
-                    hbon[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
+                    let gap = (hu.offsets[c] - hu.offsets[ph + 1]).to_i64()
+                    hu.bonuses[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
                 },
             }
-            if brute_unicode(nr, nf, nw, hr, hf, hoff, hbon, cf, ni + 1, c + 1, .Some(c), acc + step) is .Some(sub) {
+            if brute_unicode(nu, hu, cf, ni + 1, c + 1, .Some(c), acc + step) is .Some(sub) {
                 best = match best {
                     .None => .Some(sub),
                     .Some(bv) => .Some(std.num.max(sub, bv)),
@@ -392,28 +468,24 @@ priv fn brute_unicode(
 }
 
 /// Independent scalar Gotoh DP over decoded UTF-8 units with byte-based gap penalties.
-priv fn ref_dp_unicode_units(
-    nr: [u32], nf: [u32], nw: [u64],
-    hr: [u32], hf: [u32], hoff: [u64], hbon: [i64],
-    cf: CaseFold,
-) -> Option<i64> {
+priv fn ref_dp_unicode_units(nu: DecodedUnits, hu: DecodedUnits, cf: CaseFold) -> Option<i64> {
     let fold = cf is .Fold
-    let n = nr.len()
-    let w = hr.len()
+    let n = nu.raw.len()
+    let w = hu.raw.len()
     if n == 0 { return .Some(0) }
     if n > w { return .None }
     let prev = Vec.filled<i64>(w, UNREACHABLE)
     let cur = Vec.filled<i64>(w, UNREACHABLE)
     for c in 0..w {
-        if hf[c] == nf[0] {
-            prev[c] = hbon[c] + unit_base_score(nw[0], fold, hr[c] == nr[0])
+        if hu.folded[c] == nu.folded[0] {
+            prev[c] = hu.bonuses[c] + unit_base_score(nu.widths[0], fold, hu.raw[c] == nu.raw[0])
         }
     }
     for i in 1..n {
         for c in 0..w { cur[c] = UNREACHABLE }
         for c in i..w {
-            if hf[c] != nf[i] { continue }
-            let base_s = unit_base_score(nw[i], fold, hr[c] == nr[i])
+            if hu.folded[c] != nu.folded[i] { continue }
+            let base_s = unit_base_score(nu.widths[i], fold, hu.raw[c] == nu.raw[i])
             let best = UNREACHABLE
             for p in 0..c {
                 let ps = prev[p]
@@ -421,8 +493,8 @@ priv fn ref_dp_unicode_units(
                 let cand = if c == p + 1 {
                     ps + BONUS_CONSECUTIVE + base_s
                 } else {
-                    let gap = (hoff[c] - hoff[p + 1]).to_i64()
-                    ps + hbon[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
+                    let gap = (hu.offsets[c] - hu.offsets[p + 1]).to_i64()
+                    ps + hu.bonuses[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
                 }
                 best = std.num.max(best, cand)
             }
@@ -436,73 +508,20 @@ priv fn ref_dp_unicode_units(
 }
 
 priv fn ref_dp_unicode(needle: [u8], hay: [u8], cf: CaseFold) -> Option<i64> {
-    let fold = cf is .Fold
-    let nr: Vec<u32> = []
-    let nf: Vec<u32> = []
-    let nw: Vec<u64> = []
-    let ni = 0u64
-    while ni < needle.len() {
-        let u = decode_utf8_unit(needle, ni)
-        nr.push(u.code)
-        nf.push(if fold { fold_unit(u.code) } else { u.code })
-        nw.push(u.len)
-        ni += u.len
-    }
-    let hr: Vec<u32> = []
-    let hf: Vec<u32> = []
-    let hoff: Vec<u64> = []
-    let hbon: Vec<i64> = []
-    let hi = 0u64
-    while hi < hay.len() {
-        let u = decode_utf8_unit(hay, hi)
-        hr.push(u.code)
-        hf.push(if fold { fold_unit(u.code) } else { u.code })
-        hoff.push(hi)
-        hbon.push(if hr.len() == 1 { boundary_bonus_utf8(hay, hi) } else { boundary_after_unit(hr[hr.len() - 2], u.code) })
-        hi += u.len
-    }
-    ref_dp_unicode_units(nr.view_of(), nf.view_of(), nw.view_of(), hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), cf)
+    let nu = decode_unicode_units(needle, cf)
+    let hu = decode_unicode_units(hay, cf)
+    ref_dp_unicode_units(nu, hu, cf)
 }
 
 priv fn assert_unicode_parity(mut m: Matcher, needle: [u8], hay: [u8], brute_mode: BruteCheck) needs { std.r#test.Asserts } {
     let check_brute = brute_mode is .WithBrute
     let cf = fold_of(m.mode, needle)
     let fold = cf is .Fold
-    let nr: Vec<u32> = []
-    let nf: Vec<u32> = []
-    let nw: Vec<u64> = []
-    let ni = 0u64
-    while ni < needle.len() {
-        let u = decode_utf8_unit(needle, ni)
-        nr.push(u.code)
-        nf.push(if fold { fold_unit(u.code) } else { u.code })
-        nw.push(u.len)
-        ni += u.len
-    }
-    let hr: Vec<u32> = []
-    let hf: Vec<u32> = []
-    let hoff: Vec<u64> = []
-    let hend: Vec<u64> = []
-    let hbon: Vec<i64> = []
-    let hi = 0u64
-    while hi < hay.len() {
-        let u = decode_utf8_unit(hay, hi)
-        hr.push(u.code)
-        hf.push(if fold { fold_unit(u.code) } else { u.code })
-        hoff.push(hi)
-        hend.push(hi + u.len)
-        hbon.push(if hr.len() == 1 { boundary_bonus_utf8(hay, hi) } else { boundary_after_unit(hr[hr.len() - 2], u.code) })
-        hi += u.len
-    }
-    let oracle = ref_dp_unicode_units(
-        nr.view_of(), nf.view_of(), nw.view_of(),
-        hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), cf,
-    )
+    let nu = decode_unicode_units(needle, cf)
+    let hu = decode_unicode_units(hay, cf)
+    let oracle = ref_dp_unicode_units(nu, hu, cf)
     if check_brute {
-        assert oracle == brute_unicode(
-            nr.view_of(), nf.view_of(), nw.view_of(),
-            hr.view_of(), hf.view_of(), hoff.view_of(), hbon.view_of(), cf, 0, 0, .None, 0,
-        )
+        assert oracle == brute_unicode(nu, hu, cf, 0, 0, .None, 0)
     }
     let so = m.score_only(needle, hay)
     let sf = m.score_only_folded(needle, hay, cf)
@@ -535,33 +554,29 @@ priv fn assert_unicode_parity(mut m: Matcher, needle: [u8], hay: [u8], brute_mod
     for j in 0..pos.len() { assert into[j + 1] == pos[j] }
     let pi = 0u64
     let search_c = 0u64
-    let prev_c = 0u64
-    let has_prev = false
     let rescored = 0i64
-    for k in 0..nr.len() {
+    for k in 0..nu.raw.len() {
         assert pi < pos.len()
         let start_b = pos[pi]
         let c = search_c
-        while c < hr.len() && hoff[c] < start_b { c += 1 }
-        assert c < hr.len()
-        assert hoff[c] == start_b
-        assert hf[c] == nf[k]
-        for want_b in hoff[c]..hend[c] {
+        while c < hu.raw.len() && hu.offsets[c] < start_b { c += 1 }
+        assert c < hu.raw.len()
+        assert hu.offsets[c] == start_b
+        assert hu.folded[c] == nu.folded[k]
+        for want_b in hu.offsets[c]..hu.ends[c] {
             assert pi < pos.len()
             assert pos[pi] == want_b
             pi += 1
         }
-        let base_s = unit_base_score(nw[k], fold, hr[c] == nr[k])
-        if !has_prev {
-            rescored += hbon[c] + base_s
-        } else if c == prev_c + 1 {
+        let base_s = unit_base_score(nu.widths[k], fold, hu.raw[c] == nu.raw[k])
+        if k == 0 {
+            rescored += hu.bonuses[c] + base_s
+        } else if c == search_c {
             rescored += BONUS_CONSECUTIVE + base_s
         } else {
-            let gap = (hoff[c] - hoff[prev_c + 1]).to_i64()
-            rescored += hbon[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
+            let gap = (hu.offsets[c] - hu.offsets[search_c]).to_i64()
+            rescored += hu.bonuses[c] + base_s - PENALTY_GAP_START - PENALTY_GAP_EXT * (gap - 1)
         }
-        prev_c = c
-        has_prev = true
         search_c = c + 1
     }
     assert pi == pos.len()
@@ -821,7 +836,7 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
         assert_ascii_parity(mut mc, nb.view_of(), hb.view_of(), .Exact)
         assert_ascii_parity(mut mi, nb.view_of(), hb.view_of(), .Exact)
 
-        // score_ascii_from agrees with ref_dp_ascii at the first matching byte and returns None elsewhere.
+        // score_ascii_from agrees with ref_dp_ascii at the first matching byte and returns None at non-matching offsets or `w` (later valid starts are supported and pinned below).
         for cf in ALL_FOLDS {
             let fold = cf is .Fold
             let first = w
@@ -850,16 +865,9 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
             let qs = std.text.from_utf8_lossy(nb.view_of())
             let hs = std.text.from_utf8_lossy(hb.view_of())
             let one: [str; 1] = [hs.clone()]
-            let want = ms.score_only(qs, hs)
-            let ranked = ms.rank_lines(qs, one, 0, .Fuzzy)
-            match want {
-                .Some(ws) => {
-                    assert ranked.len() == 1
-                    assert ranked[0].index == 0
-                    assert ranked[0].score == ws
-                },
-                .None => assert ranked.len() == 0,
-            }
+            assert_single_rank(mut ms, qs, hs, one)
+            assert_single_rank(mut mc, qs, hs, one)
+            assert_single_rank(mut mi, qs, hs, one)
         }
     }
 }
@@ -977,6 +985,32 @@ test "scoring order, exact baselines, negative scores, and into/from entry point
     assert mi.score_ascii_from(b"abc", f62.view_of(), .Fold, 62) == ref_dp_ascii(b"abc", f62.view_of(), .Fold)
     let f64 = repeat_bytes(64, b"x", b"main")
     assert mi.score_ascii_from(b"main", f64.view_of(), .Fold, 64) == ref_dp_ascii(b"main", f64.view_of(), .Fold)
+    for hlen in [96u64, 127, 128] {
+        let buf = std.bytes.Bytes.with_capacity(hlen)
+        for i in 0..hlen {
+            let ch: u8 = if i == 0 || i == 62 || i == hlen - 3 { 'a' }
+                else if i == 10 || i == hlen - 4 { 'm' }
+                else if i == 63 { 'b' }
+                else if i == 64 { 'c' }
+                else if i == 65 { '/' }
+                else if i == hlen - 2 { 'i' }
+                else if i == hlen - 1 { 'n' }
+                else if (i & 7) == 0 { 't' }
+                else if (i & 7) == 1 { 'e' }
+                else if (i & 7) == 2 { 's' }
+                else { 'z' }
+            buf.push_byte(ch)
+        }
+        let hv = buf.view_of()
+        assert mi.score_ascii_from(b"main", hv, .Fold, 10) == ref_dp_ascii(b"main", hv, .Fold)
+        assert mi.score_ascii_from(b"main", hv, .Fold, hlen - 4) is .Some(_)
+        assert mi.score_ascii_from(b"main", hv, .Fold, 1) is .None
+    }
+
+    // Full 15-byte needle matching the entire 15-byte SWAR window across all case modes.
+    assert_ascii_parity(mut ms, b"0123456789abcde", b"0123456789abcde", .Exact)
+    assert_ascii_parity(mut mc, b"0123456789abcde", b"0123456789abcde", .Exact)
+    assert_ascii_parity(mut mi, b"0123456789abcde", b"0123456789abcde", .Exact)
 
     // match_indices_folded_into appends without clearing, clears m.found on n=0, and leaves misses untouched.
     let out: Vec<u64> = []
@@ -1047,10 +1081,20 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
     let mc = Matcher.new(.Sensitive)
     let mi = Matcher.new(.Insensitive)
 
-    let syms: [[u8]; 26] = [
-        "a", "A", "s", "S", "k", "K", "/", "_", "-", " ",
-        "é", "É", "ß", "ẞ", "\u{017f}", "\u{212a}", "α", "Α",
-        "\u{0130}", "\u{0131}", "\u{03D2}", "日", "🦀", [0x80u8], [0xC3u8], [0xFFu8],
+    let syms: [Sym; 26] = [
+        Sym { bytes: "a", role: .FoldA }, Sym { bytes: "A", role: .FoldA },
+        Sym { bytes: "s", role: .FoldS }, Sym { bytes: "S", role: .FoldS },
+        Sym { bytes: "k", role: .FoldK }, Sym { bytes: "K", role: .FoldK },
+        Sym { bytes: "/", role: .Plain }, Sym { bytes: "_", role: .Plain },
+        Sym { bytes: "-", role: .Plain }, Sym { bytes: " ", role: .Plain },
+        Sym { bytes: "é", role: .FoldE }, Sym { bytes: "É", role: .FoldE },
+        Sym { bytes: "ß", role: .FoldSharpS }, Sym { bytes: "ẞ", role: .FoldSharpS },
+        Sym { bytes: "\u{017f}", role: .FoldS }, Sym { bytes: "\u{212a}", role: .FoldK },
+        Sym { bytes: "α", role: .FoldAlpha }, Sym { bytes: "Α", role: .FoldAlpha },
+        Sym { bytes: "\u{0130}", role: .Plain }, Sym { bytes: "\u{0131}", role: .Plain },
+        Sym { bytes: "\u{03D2}", role: .Plain }, Sym { bytes: "日", role: .Plain },
+        Sym { bytes: "🦀", role: .Plain }, Sym { bytes: b"\x80", role: .Invalid },
+        Sym { bytes: b"\xc3", role: .Invalid }, Sym { bytes: b"\xff", role: .Invalid },
     ]
     for _ in 0..120u64 {
         let h_idx: [u64; 12] = [0; 12]
@@ -1058,9 +1102,9 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
         let nb = Vec.with_capacity<u8>(16)
         let hl = 1 + t.pick(12)
         for j in 0..hl {
-            let si = t.pick(26)
+            let si = t.pick(syms.len())
             h_idx[j] = si
-            for b in syms[si] { hb.push(b) }
+            for b in syms[si].bytes { hb.push(b) }
         }
         let nl_units = 0u64
         if t.pick(5) != 0 && hl >= 2 {
@@ -1069,29 +1113,13 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
             for k in 0..nl_units {
                 let rem = nl_units - k
                 let p = pos + t.pick((hl - pos - rem) / rem + 1)
-                let orig = h_idx[p]
-                let pick = if orig <= 1 {
-                    t.pick(2)
-                } else if orig == 2 || orig == 3 || orig == 14 {
-                    [2u64, 3, 14][t.pick(3)]
-                } else if orig == 4 || orig == 5 || orig == 15 {
-                    [4u64, 5, 15][t.pick(3)]
-                } else if orig == 10 || orig == 11 {
-                    10 + t.pick(2)
-                } else if orig == 12 || orig == 13 {
-                    12 + t.pick(2)
-                } else if orig == 16 || orig == 17 {
-                    16 + t.pick(2)
-                } else {
-                    orig
-                }
-                for b in syms[pick] { nb.push(b) }
+                push_fold_partner(mut t, syms, syms[h_idx[p]], mut nb)
                 pos = p + 1
             }
         } else {
             nl_units = t.pick(5)
             for _ in 0..nl_units {
-                for b in syms[t.pick(syms.len())] { nb.push(b) }
+                for b in syms[t.pick(syms.len())].bytes { nb.push(b) }
             }
         }
         let brute = hl <= 8 && nl_units <= 3
@@ -1142,7 +1170,12 @@ test "unicode scoring pins multi-script, cross-width, reverse-fold, and malforme
     assert order("^foo", ["FOObar", "Foobar", "foobar"]) == [2, 1, 0]
 
     // Width-changing folds (U+212A <-> k, U+017F <-> s) and lazy ASCII check on 32-byte haystacks.
-    assert ms.match_indices("k", "10\u{212a}!") is .Some(kh) && kh.positions == [2, 3, 4] && ms.score_only("k", "10\u{212a}!") == .Some(kh.score)
+    let .Some(kh) = ms.match_indices("k", "10\u{212a}!") else {
+        assert false
+        return
+    }
+    assert kh.positions == [2, 3, 4]
+    assert ms.score_only("k", "10\u{212a}!") == .Some(kh.score)
     assert mi.score_only("\u{212a}elvin", "kelvin") is .Some(_)
     assert ms.score_only("small", "\u{017f}mall") is .Some(_)
     let u32 = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{212a}"
@@ -1175,7 +1208,20 @@ test "unicode scoring pins multi-script, cross-width, reverse-fold, and malforme
     assert mi.score_only("b", "éB") == .Some(24)
     assert ms.match_indices("B", "1B_xéB") is .Some(h) && h.score == 25 && h.positions == [6]
     assert ms.score_only("Bar", "éBar") is .Some(a) && ms.score_only("Bar", "1Bar") is .Some(b) && a == b + 9
-    assert ms.score_only("aB", "a_xéB") is .Some(dc) && ms.score_only("aB", "a_xÉB") is .Some(du) && ms.score_only("aB", "a_x1B") is .Some(dd) && dc == du + 9 && dc > dd
+    let .Some(dc) = ms.score_only("aB", "a_xéB") else {
+        assert false
+        return
+    }
+    let .Some(du) = ms.score_only("aB", "a_xÉB") else {
+        assert false
+        return
+    }
+    let .Some(dd) = ms.score_only("aB", "a_x1B") else {
+        assert false
+        return
+    }
+    assert dc == du + 9
+    assert dc > dd
     assert ms.score_only("B", "ÉB") == .Some(16)
     assert ms.score_only("b", "éb") == .Some(16)
 
@@ -1315,9 +1361,16 @@ test "warm matcher reuse, needle cache, DP caps, greedy fallback, and scratch st
     // Past MAX_DP_NEEDLE and 10 KB fallback (hit and miss).
     let h10k = std.buf.filled<u8>(10240, 'a')
     let n500 = std.buf.filled<u8>(500, 'a')
-    assert mc.score_only(n500.view_of(), h10k.view_of()) is .Some(s500)
-        && mc.match_indices(n500.view_of(), h10k.view_of()) is .Some(m500)
-        && m500.score == s500 && m500.positions.len() == 500
+    let .Some(s500) = mc.score_only(n500.view_of(), h10k.view_of()) else {
+        assert false
+        return
+    }
+    let .Some(m500) = mc.match_indices(n500.view_of(), h10k.view_of()) else {
+        assert false
+        return
+    }
+    assert m500.score == s500
+    assert m500.positions.len() == 500
     assert mc.score_only("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz", h10k.view_of()) is .None
     let n256 = std.buf.filled<u8>(256, 'a')
     let n257 = std.buf.filled<u8>(257, 'a')
@@ -1331,15 +1384,26 @@ test "warm matcher reuse, needle cache, DP caps, greedy fallback, and scratch st
     let h4097 = cap_window_4k(4097)
     assert_ascii_parity(mut mc, "abc", h4096.view_of(), .Internal)
     assert_ascii_parity(mut mc, "abc", h4097.view_of(), .Internal)
-    assert mc.match_indices("abc", h4096.view_of()) is .Some(dh)
-        && mc.match_indices("abc", h4097.view_of()) is .Some(gh)
-        && dh.positions == [2001, 2002, 2003] && dh.score > gh.score
+    let .Some(dh) = mc.match_indices("abc", h4096.view_of()) else {
+        assert false
+        return
+    }
+    let .Some(gh) = mc.match_indices("abc", h4097.view_of()) else {
+        assert false
+        return
+    }
+    assert dh.positions == [2001, 2002, 2003]
+    assert dh.score > gh.score
 
     // Long lines (> 4096 B): tight window stays exact DP; wide window picks early exact hit.
     let tight = repeat_bytes(5000, b"z", b"aXbXY/ab")
     for _ in 0..5000u64 { tight.push_byte('z') }
-    assert warm.match_indices("ab", tight.view_of()) is .Some(th)
-        && th.positions == [5006, 5007] && warm.score_only("ab", tight.view_of()) == .Some(th.score)
+    let .Some(th) = warm.match_indices("ab", tight.view_of()) else {
+        assert false
+        return
+    }
+    assert th.positions == [5006, 5007]
+    assert warm.score_only("ab", tight.view_of()) == .Some(th.score)
     let wide = std.bytes.Bytes.with_capacity(16_000)
     wide.push_str("needle")
     for _ in 0..8000u64 { wide.push_byte('x') }
@@ -1347,9 +1411,13 @@ test "warm matcher reuse, needle cache, DP caps, greedy fallback, and scratch st
         wide.push_byte(ch)
         for _ in 0..200u64 { wide.push_byte('x') }
     }
-    assert warm.match_indices("needle", wide.view_of()) is .Some(wh)
-        && wh.positions == [0, 1, 2, 3, 4, 5] && wh.score == 172
-        && warm.score_only("needle", wide.view_of()) == .Some(172)
+    let .Some(wh) = warm.match_indices("needle", wide.view_of()) else {
+        assert false
+        return
+    }
+    assert wh.positions == [0, 1, 2, 3, 4, 5]
+    assert wh.score == 172
+    assert warm.score_only("needle", wide.view_of()) == .Some(172)
     let over_ab = "a${repeat_str(5000, "x", "/ab")}${repeat_str(5000, "x", "ab")}"
     assert warm.score_only("ab", over_ab) is .Some(bs) && warm.match_indices("ab", over_ab) is .Some(bm) && bs == bm.score
 
@@ -1584,8 +1652,8 @@ test "delimiter bonus, PREV_BON table, CaseFold, QueryMode, and bad UTF-8 decode
     assert QueryMode.Fuzzy != QueryMode.Exact
     for f in FOLD_OF_PINS { assert fold_of(f.mode, f.needle) == f.want }
     for s in SKIP_RANK_PINS { assert byte_skip_rank(s.byte, s.fold) == s.want }
-    assert_terms("mode fuzzy", "foo", .Fuzzy, [TermPin { kind: .Fuzzy, neg: false, text: "foo" }])
-    assert_terms("mode exact", "foo", .Exact, [TermPin { kind: .Exact, neg: false, text: "foo" }])
+    assert_terms("mode fuzzy", "foo", .Fuzzy, [Term { kind: .Fuzzy, negate: false, text: "foo" }])
+    assert_terms("mode exact", "foo", .Exact, [Term { kind: .Exact, negate: false, text: "foo" }])
     for b in BAD_UTF8_PINS {
         let raw: [u8] = b.bytes
         let u = decode_utf8_non_ascii(raw[0..b.len], 0, b.bytes[0])
@@ -1797,76 +1865,76 @@ priv const TOKEN_PINS: [TokenPin; 16] = [
     TokenPin { query: "  \\   ", at: 0, want: .Some(QueryToken { start: 2, end: 4, has_escape: true }) },
 ]
 
-priv const TERMS_EXT: [TermPin; 7] = [
-    TermPin { kind: .Exact, neg: false, text: "foo" },
-    TermPin { kind: .Exact, neg: false, text: "^foo" },
-    TermPin { kind: .Exact, neg: true, text: "!bar" },
-    TermPin { kind: .Whole, neg: true, text: "baz" },
-    TermPin { kind: .Suffix, neg: false, text: "café" },
-    TermPin { kind: .Fuzzy, neg: false, text: "$" },
-    TermPin { kind: .Exact, neg: true, text: "$" },
+priv const TERMS_EXT: [Term; 7] = [
+    Term { kind: .Exact, negate: false, text: "foo" },
+    Term { kind: .Exact, negate: false, text: "^foo" },
+    Term { kind: .Exact, negate: true, text: "!bar" },
+    Term { kind: .Whole, negate: true, text: "baz" },
+    Term { kind: .Suffix, negate: false, text: "café" },
+    Term { kind: .Fuzzy, negate: false, text: "$" },
+    Term { kind: .Exact, negate: true, text: "$" },
 ]
 
-priv const TERMS_BND_FUZZY: [TermPin; 21] = [
-    TermPin { kind: .Boundary, neg: false, text: "foo" },
-    TermPin { kind: .Boundary, neg: false, text: "foo" },
-    TermPin { kind: .Boundary, neg: true, text: "foo" },
-    TermPin { kind: .Boundary, neg: true, text: "foo" },
-    TermPin { kind: .Exact, neg: false, text: "'" },
-    TermPin { kind: .Fuzzy, neg: true, text: "'" },
-    TermPin { kind: .Exact, neg: false, text: "'" },
-    TermPin { kind: .Fuzzy, neg: true, text: "'" },
-    TermPin { kind: .Boundary, neg: false, text: "'" },
-    TermPin { kind: .Boundary, neg: true, text: "'" },
-    TermPin { kind: .Boundary, neg: false, text: "'" },
-    TermPin { kind: .Boundary, neg: false, text: "a" },
-    TermPin { kind: .Boundary, neg: false, text: "a" },
-    TermPin { kind: .Boundary, neg: false, text: "é" },
-    TermPin { kind: .Boundary, neg: false, text: "$" },
-    TermPin { kind: .Boundary, neg: false, text: "!" },
-    TermPin { kind: .Boundary, neg: false, text: "foo$" },
-    TermPin { kind: .Boundary, neg: false, text: "^foo$" },
-    TermPin { kind: .Boundary, neg: false, text: "'foo'" },
-    TermPin { kind: .Boundary, neg: false, text: "foo'" },
-    TermPin { kind: .Whole, neg: false, text: "'foo'" },
+priv const TERMS_BND_FUZZY: [Term; 21] = [
+    Term { kind: .Boundary, negate: false, text: "foo" },
+    Term { kind: .Boundary, negate: false, text: "foo" },
+    Term { kind: .Boundary, negate: true, text: "foo" },
+    Term { kind: .Boundary, negate: true, text: "foo" },
+    Term { kind: .Exact, negate: false, text: "'" },
+    Term { kind: .Fuzzy, negate: true, text: "'" },
+    Term { kind: .Exact, negate: false, text: "'" },
+    Term { kind: .Fuzzy, negate: true, text: "'" },
+    Term { kind: .Boundary, negate: false, text: "'" },
+    Term { kind: .Boundary, negate: true, text: "'" },
+    Term { kind: .Boundary, negate: false, text: "'" },
+    Term { kind: .Boundary, negate: false, text: "a" },
+    Term { kind: .Boundary, negate: false, text: "a" },
+    Term { kind: .Boundary, negate: false, text: "é" },
+    Term { kind: .Boundary, negate: false, text: "$" },
+    Term { kind: .Boundary, negate: false, text: "!" },
+    Term { kind: .Boundary, negate: false, text: "foo$" },
+    Term { kind: .Boundary, negate: false, text: "^foo$" },
+    Term { kind: .Boundary, negate: false, text: "'foo'" },
+    Term { kind: .Boundary, negate: false, text: "foo'" },
+    Term { kind: .Whole, negate: false, text: "'foo'" },
 ]
 
-priv const TERMS_BND_EXACT: [TermPin; 9] = [
-    TermPin { kind: .Boundary, neg: false, text: "foo" },
-    TermPin { kind: .Boundary, neg: false, text: "foo" },
-    TermPin { kind: .Boundary, neg: true, text: "foo" },
-    TermPin { kind: .Boundary, neg: true, text: "foo" },
-    TermPin { kind: .Fuzzy, neg: false, text: "'" },
-    TermPin { kind: .Fuzzy, neg: true, text: "'" },
-    TermPin { kind: .Fuzzy, neg: false, text: "'" },
-    TermPin { kind: .Boundary, neg: false, text: "'" },
-    TermPin { kind: .Boundary, neg: false, text: "a" },
+priv const TERMS_BND_EXACT: [Term; 9] = [
+    Term { kind: .Boundary, negate: false, text: "foo" },
+    Term { kind: .Boundary, negate: false, text: "foo" },
+    Term { kind: .Boundary, negate: true, text: "foo" },
+    Term { kind: .Boundary, negate: true, text: "foo" },
+    Term { kind: .Fuzzy, negate: false, text: "'" },
+    Term { kind: .Fuzzy, negate: true, text: "'" },
+    Term { kind: .Fuzzy, negate: false, text: "'" },
+    Term { kind: .Boundary, negate: false, text: "'" },
+    Term { kind: .Boundary, negate: false, text: "a" },
 ]
 
-priv const TERMS_ESC: [TermPin; 9] = [
-    TermPin { kind: .Fuzzy, neg: false, text: "foo bar" },
-    TermPin { kind: .Exact, neg: false, text: "foo bar" },
-    TermPin { kind: .Boundary, neg: false, text: "foo bar" },
-    TermPin { kind: .Exact, neg: true, text: "foo bar" },
-    TermPin { kind: .Fuzzy, neg: true, text: "foo bar" },
-    TermPin { kind: .Whole, neg: false, text: "foo bar" },
-    TermPin { kind: .Fuzzy, neg: false, text: "foo\\ bar" },
-    TermPin { kind: .Fuzzy, neg: false, text: "foo\\\\ bar" },
-    TermPin { kind: .Fuzzy, neg: false, text: "foo\\tbar" },
+priv const TERMS_ESC: [Term; 9] = [
+    Term { kind: .Fuzzy, negate: false, text: "foo bar" },
+    Term { kind: .Exact, negate: false, text: "foo bar" },
+    Term { kind: .Boundary, negate: false, text: "foo bar" },
+    Term { kind: .Exact, negate: true, text: "foo bar" },
+    Term { kind: .Fuzzy, negate: true, text: "foo bar" },
+    Term { kind: .Whole, negate: false, text: "foo bar" },
+    Term { kind: .Fuzzy, negate: false, text: "foo\\ bar" },
+    Term { kind: .Fuzzy, negate: false, text: "foo\\\\ bar" },
+    Term { kind: .Fuzzy, negate: false, text: "foo\\tbar" },
 ]
 
-priv const TERMS_ESC_MISC: [TermPin; 11] = [
-    TermPin { kind: .Fuzzy, neg: false, text: "foo " },
-    TermPin { kind: .Fuzzy, neg: false, text: "bar" },
-    TermPin { kind: .Fuzzy, neg: false, text: "foo  bar" },
-    TermPin { kind: .Fuzzy, neg: false, text: " foo" },
-    TermPin { kind: .Fuzzy, neg: false, text: "foo " },
-    TermPin { kind: .Fuzzy, neg: false, text: " " },
-    TermPin { kind: .Exact, neg: false, text: " " },
-    TermPin { kind: .Boundary, neg: false, text: " " },
-    TermPin { kind: .Whole, neg: false, text: " " },
-    TermPin { kind: .Exact, neg: true, text: " " },
-    TermPin { kind: .Fuzzy, neg: false, text: "café bar" },
+priv const TERMS_ESC_MISC: [Term; 11] = [
+    Term { kind: .Fuzzy, negate: false, text: "foo " },
+    Term { kind: .Fuzzy, negate: false, text: "bar" },
+    Term { kind: .Fuzzy, negate: false, text: "foo  bar" },
+    Term { kind: .Fuzzy, negate: false, text: " foo" },
+    Term { kind: .Fuzzy, negate: false, text: "foo " },
+    Term { kind: .Fuzzy, negate: false, text: " " },
+    Term { kind: .Exact, negate: false, text: " " },
+    Term { kind: .Boundary, negate: false, text: " " },
+    Term { kind: .Whole, negate: false, text: " " },
+    Term { kind: .Exact, negate: true, text: " " },
+    Term { kind: .Fuzzy, negate: false, text: "café bar" },
 ]
 
 test "query tokenizer and parser round-trip and obey UTF-8 boundaries on seeded inputs" (seed: u64) {
@@ -1979,13 +2047,7 @@ test "query tokenizer and parser round-trip and obey UTF-8 boundaries on seeded 
             }
             want_terms.push(Term { kind, negate: neg, text: word })
         }
-        let parsed = parse_terms(std.text.from_utf8_lossy(wire.view_of()), mode)
-        assert parsed.len() == want_terms.len()
-        for i in 0..parsed.len() {
-            assert term_kind_tag(parsed[i].kind) == term_kind_tag(want_terms[i].kind)
-            assert parsed[i].negate == want_terms[i].negate
-            std.r#test.assert_eq_str("rt[${i}]", parsed[i].text, want_terms[i].text)
-        }
+        assert_terms("rt", std.text.from_utf8_lossy(wire.view_of()), mode, want_terms.view_of())
     }
 }
 
@@ -2014,41 +2076,41 @@ test "query tokenizer and parser pin fzf 0.75.0 syntax tables and escaping" {
     assert parse_terms("   \t\n  ! ^ ' ^$ !' !^ !^$ '$ !'$  ", .Fuzzy).len() == 0
     assert_terms("ext", "'foo$ '^foo$ !!bar !^baz$ café$ $ !$", .Fuzzy, TERMS_EXT)
     assert_terms("neg", "!foo !'foo", .Fuzzy, [
-        TermPin { kind: .Exact, neg: true, text: "foo" },
-        TermPin { kind: .Fuzzy, neg: true, text: "foo" },
+        Term { kind: .Exact, negate: true, text: "foo" },
+        Term { kind: .Fuzzy, negate: true, text: "foo" },
     ])
     assert_terms("exact", "foo 'foo ^foo foo$", .Exact, [
-        TermPin { kind: .Exact, neg: false, text: "foo" },
-        TermPin { kind: .Fuzzy, neg: false, text: "foo" },
-        TermPin { kind: .Prefix, neg: false, text: "foo" },
-        TermPin { kind: .Suffix, neg: false, text: "foo" },
+        Term { kind: .Exact, negate: false, text: "foo" },
+        Term { kind: .Fuzzy, negate: false, text: "foo" },
+        Term { kind: .Prefix, negate: false, text: "foo" },
+        Term { kind: .Suffix, negate: false, text: "foo" },
     ])
     let bnd_q = "'foo' 'foo'$ !'foo' !'foo'$ '' !'' ''$ !''$ ''' !''' '''$ 'a' 'a'$ 'é' '$' '!' 'foo$' '^foo$' ''foo'' 'foo'' ^'foo'$"
     assert_terms("bnd fuzzy", bnd_q, .Fuzzy, TERMS_BND_FUZZY)
     assert_terms("bnd exact", "'foo' 'foo'$ !'foo' !'foo'$ '' !'' ''$ ''' 'a'", .Exact, TERMS_BND_EXACT)
     let esc_q = "foo\\ bar 'foo\\ bar 'foo\\ bar' !foo\\ bar !'foo\\ bar ^foo\\ bar$ foo\\\\ bar foo\\\\\\ bar foo\\tbar"
     assert_terms("esc", esc_q, .Fuzzy, TERMS_ESC)
-    assert_terms("esc trail", "foo\\", .Fuzzy, [TermPin { kind: .Fuzzy, neg: false, text: "foo\\" }])
+    assert_terms("esc trail", "foo\\", .Fuzzy, [Term { kind: .Fuzzy, negate: false, text: "foo\\" }])
     assert_terms("esc pipe", "a \\| b", .Fuzzy, [
-        TermPin { kind: .Fuzzy, neg: false, text: "a" },
-        TermPin { kind: .Fuzzy, neg: false, text: "\\|" },
-        TermPin { kind: .Fuzzy, neg: false, text: "b" },
+        Term { kind: .Fuzzy, negate: false, text: "a" },
+        Term { kind: .Fuzzy, negate: false, text: "\\|" },
+        Term { kind: .Fuzzy, negate: false, text: "b" },
     ])
     assert_terms("esc bar", "a |\\ b", .Fuzzy, [
-        TermPin { kind: .Fuzzy, neg: false, text: "a" },
-        TermPin { kind: .Fuzzy, neg: false, text: "| b" },
+        Term { kind: .Fuzzy, negate: false, text: "a" },
+        Term { kind: .Fuzzy, negate: false, text: "| b" },
     ])
     assert_terms("esc misc", "foo\\  bar foo\\ \\ bar \\ foo foo\\  \\  '\\  '\\ ' ^\\ $ !\\  café\\ bar", .Fuzzy, TERMS_ESC_MISC)
     assert_terms("esc exact", "foo\\ bar 'foo\\ bar 'foo\\ bar'", .Exact, [
-        TermPin { kind: .Exact, neg: false, text: "foo bar" },
-        TermPin { kind: .Fuzzy, neg: false, text: "foo bar" },
-        TermPin { kind: .Boundary, neg: false, text: "foo bar" },
+        Term { kind: .Exact, negate: false, text: "foo bar" },
+        Term { kind: .Fuzzy, negate: false, text: "foo bar" },
+        Term { kind: .Boundary, negate: false, text: "foo bar" },
     ])
     assert_terms("esc tab", "a\tb a\\\tb", .Fuzzy, [
-        TermPin { kind: .Fuzzy, neg: false, text: "a" },
-        TermPin { kind: .Fuzzy, neg: false, text: "b" },
-        TermPin { kind: .Fuzzy, neg: false, text: "a\\" },
-        TermPin { kind: .Fuzzy, neg: false, text: "b" },
+        Term { kind: .Fuzzy, negate: false, text: "a" },
+        Term { kind: .Fuzzy, negate: false, text: "b" },
+        Term { kind: .Fuzzy, negate: false, text: "a\\" },
+        Term { kind: .Fuzzy, negate: false, text: "b" },
     ])
 
     let dollar_lines: [str; 2] = ["foo", "foo$"]
@@ -2179,9 +2241,17 @@ test "anchored slot, oneshot, and exact_at match the scalar anchor oracle on see
     let t = std.tape.fresh(seed)
     let m = Matcher.new(.Sensitive)
 
-    let syms: [[u8]; 19] = [
-        "a", "A", "s", "S", "k", "K", "/", "_", " ", "-", "2",
-        "é", "É", "\u{017f}", "\u{212a}", "日", [0xA9u8], [0xC3u8], [0xFFu8],
+    let syms: [Sym; 19] = [
+        Sym { bytes: "a", role: .FoldA }, Sym { bytes: "A", role: .FoldA },
+        Sym { bytes: "s", role: .FoldS }, Sym { bytes: "S", role: .FoldS },
+        Sym { bytes: "k", role: .FoldK }, Sym { bytes: "K", role: .FoldK },
+        Sym { bytes: "/", role: .Plain }, Sym { bytes: "_", role: .Plain },
+        Sym { bytes: " ", role: .Plain }, Sym { bytes: "-", role: .Plain },
+        Sym { bytes: "2", role: .Plain }, Sym { bytes: "é", role: .FoldE },
+        Sym { bytes: "É", role: .FoldE }, Sym { bytes: "\u{017f}", role: .FoldS },
+        Sym { bytes: "\u{212a}", role: .FoldK }, Sym { bytes: "日", role: .Plain },
+        Sym { bytes: b"\xa9", role: .Invalid }, Sym { bytes: b"\xc3", role: .Invalid },
+        Sym { bytes: b"\xff", role: .Invalid },
     ]
     for _ in 0..100u64 {
         let h_idx: [u64; 24] = [0; 24]
@@ -2190,35 +2260,23 @@ test "anchored slot, oneshot, and exact_at match the scalar anchor oracle on see
         let hl = t.pick(24)
         let utf8_ok = true
         for j in 0..hl {
-            let si = t.pick(19)
-            if si >= 16 { utf8_ok = false }
+            let si = t.pick(syms.len())
+            if syms[si].role is .Invalid { utf8_ok = false }
             h_idx[j] = si
-            for b in syms[si] { hb.push(b) }
+            for b in syms[si].bytes { hb.push(b) }
         }
         if hl > 0 && t.pick(10) < 7 {
             let nl = 1 + t.pick(std.num.min(6, hl))
             let start = t.pick(hl - nl + 1)
             for k in 0..nl {
-                let orig = h_idx[start + k]
-                let pick = if orig <= 1 {
-                    t.pick(2)
-                } else if orig == 2 || orig == 3 || orig == 13 {
-                    [2u64, 3, 13][t.pick(3)]
-                } else if orig == 4 || orig == 5 || orig == 14 {
-                    [4u64, 5, 14][t.pick(3)]
-                } else if orig == 11 || orig == 12 {
-                    11 + t.pick(2)
-                } else {
-                    orig
-                }
-                for b in syms[pick] { nb.push(b) }
+                push_fold_partner(mut t, syms, syms[h_idx[start + k]], mut nb)
             }
         } else {
             let nl = 1 + t.pick(4)
             for _ in 0..nl {
-                let si = t.pick(19)
-                if si >= 16 { utf8_ok = false }
-                for b in syms[si] { nb.push(b) }
+                let sym = syms[t.pick(syms.len())]
+                if sym.role is .Invalid { utf8_ok = false }
+                for b in sym.bytes { nb.push(b) }
             }
         }
         for cf in ALL_FOLDS {
@@ -2247,10 +2305,12 @@ test "anchored slot, oneshot, and exact_at pin empty needles, SIMD lengths, and 
         }
     }
 
-    // SIMD edge lengths for exact_at (including 64-byte full-length shift and tail byte).
+    // SIMD edge lengths for exact_at (full-length shift, folded `ss`/`Ss` tail, and final byte).
     for len in [15u64, 16, 17, 31, 32, 33, 63, 64, 65] {
         let hay = "a${repeat_str(len - 4, "x", "Ssz")}"
         assert exact_at(hay, hay, .Insensitive) == .Some(0)
+        assert exact_at("ss", hay, .Insensitive) == .Some(len - 3)
+        assert exact_at("ss", hay, .Sensitive) is .None
         assert exact_at(hay[len - 1..len].clone(), hay, .Insensitive) == .Some(len - 1)
     }
 
@@ -2545,6 +2605,8 @@ test "anchored KMP fallback, EXACT_KMP_CUT, and AnchorSlot ownership hold" {
     assert ma.anchored_score(slot_u67, hu_miss, .Exact) is .None
     assert ma.anchored_span(slot_u67, u67, .Exact) == .Some(ByteSpan { start: 0, end: u67.len() })
     assert ma.anchored_span(slot_u, hu_hit, .Exact) == .Some(ByteSpan { start: 132, end: 263 })
+    assert ma.q_lps.len() == 0
+    assert ma.q_nf.len() == 0
     assert ma.rank_lines(n65_a, [h66_b.clone()], 0, .Exact).len() == 1
     assert ma.q_lps.len() == 65
     assert ma.anchored_score(slot_a, h66_b, .Exact) == want_a
@@ -2634,7 +2696,14 @@ test "rank_lines pins tie-breaks, limits, anchors, negation, and cross-width fas
     assert order("a !^test !_test$ !'bad", corpus) == [1]
     assert ms.rank_lines("a !^test !_test$ !'bad", corpus, 99, .Fuzzy).len() == 1
     let tier_lines: [str; 4] = ["pkg/fuzzy/score_test.blood", "pkg/fuzzy/score.blood", "std/text/score.blood", "pkg/my score.blood"]
-    assert_ranked_eq("tier perm", ms.rank_lines("pkg 'score !test", tier_lines, 0, .Fuzzy).view_of(), ms.rank_lines("!test 'score pkg", tier_lines, 0, .Fuzzy).view_of())
+    let tier_want = ref_rank_lines(.Smart, "pkg 'score !test", tier_lines, 0, .Fuzzy)
+    let r1 = ms.rank_lines("pkg 'score !test", tier_lines, 0, .Fuzzy)
+    let r2 = ms.rank_lines("!test 'score pkg", tier_lines, 0, .Fuzzy)
+    assert r1.len() == 2
+    assert r1[0].index == 1
+    assert r1[1].index == 3
+    assert_ranked_eq("tier ref", r1.view_of(), tier_want.view_of())
+    assert_ranked_eq("tier perm", r2.view_of(), tier_want.view_of())
     assert order("my\\ score ^pkg/", tier_lines) == [3]
     let fast_lines: [str; 5] = [
         "", "main", "src/0123456789/main.blood", "src/0123456789/MAIN.blood",
@@ -2660,8 +2729,13 @@ test "rank_lines pins tie-breaks, limits, anchors, negation, and cross-width fas
         else { pool.push("x/y/z.txt") }
     }
     let pv = pool.view_of()
+    let e_all = ms.rank_lines("", pv, 0, .Fuzzy)
+    assert e_all.len() == 160
+    assert e_all[0].index == 0
+    assert e_all[1].index == 1
     for q in ["ab", "abc", "compiler", "^compiler/", ".blood$", "'ab.blood", "'ab", ""] {
-        let pf = ms.rank_lines(q, pv, 0, .Fuzzy)
+        let pf = ref_rank_lines(.Smart, q, pv, 0, .Fuzzy)
+        assert_ranked_eq("pool ${q}/all", ms.rank_lines(q, pv, 0, .Fuzzy).view_of(), pf.view_of())
         for lim in [1u64, 3, 10, 40, 100] {
             let k = std.num.min(lim, pf.len())
             assert_ranked_eq("pool ${q}/${lim}", ms.rank_lines(q, pv, lim, .Fuzzy).view_of(), pf.view_of()[0..k])
@@ -2857,6 +2931,12 @@ test "term_order_by_tier and rank_lines stay linear and stable across 20k terms"
 
 // ── 8. Record scanning oracle and CRLF / skip-hint / bounds pins ─────────────────────────────────
 
+/// Skip-hint generation strategy for seeded `scan_ascii_records` tests.
+@derive(Copy)
+priv enum SkipHintKind { None, SepCollision, AlphaSepCollision, NeedleByte }
+
+priv const SKIP_HINTS: [SkipHintKind; 4] = [.None, .SepCollision, .AlphaSepCollision, .NeedleByte]
+
 test "scan_ascii_records matches the scalar reference on seeded inputs" (seed: u64) {
     let t = std.tape.fresh(seed)
     let syms: [[u8]; 15] = [
@@ -2882,17 +2962,23 @@ test "scan_ascii_records matches the scalar reference on seeded inputs" (seed: u
         let max_hits = [0u64, 1, 2, 5][t.pick(4)]
         let skip_byte = 0u8
         let skip_flags = 0u8
-        let mode_hint = t.pick(4)
-        if mode_hint == 1 {
-            skip_byte = sep
-            skip_flags = 1u8
-        } else if mode_hint == 2 {
-            skip_byte = sep ^ 32u8
-            skip_flags = 3u8
-        } else if mode_hint == 3 && nv.len() > 0 && std.bytes.is_ascii(nv) && (fold is .Sensitive) {
-            let k = t.pick(nv.len())
-            skip_byte = nv[k]
-            skip_flags = if k == 0 && t.bool() { 5u8 } else { 1u8 }
+        match SKIP_HINTS[t.pick(SKIP_HINTS.len())] {
+            .None => {},
+            .SepCollision => {
+                skip_byte = sep
+                skip_flags = 1u8
+            },
+            .AlphaSepCollision => {
+                skip_byte = sep ^ 32u8
+                skip_flags = 3u8
+            },
+            .NeedleByte => {
+                if nv.len() > 0 && std.bytes.is_ascii(nv) && (fold is .Sensitive) {
+                    let k = t.pick(nv.len())
+                    skip_byte = nv[k]
+                    skip_flags = if k == 0 && t.bool() { 5u8 } else { 1u8 }
+                }
+            },
         }
         let clamped = std.num.min(stop0, tv.len())
         if pos0 < clamped && std.bytes.is_ascii(tv[pos0..clamped]) && t.bool() {
