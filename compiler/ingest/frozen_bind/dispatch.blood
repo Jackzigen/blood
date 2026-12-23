@@ -444,9 +444,10 @@ priv fn fb_provider_site(parsed: Option<blood.Surface>, site: blood.Site) -> boo
 /// Private companions are absent from another file's projected names. Only
 /// diagnose an exact match in this package and trust realm, never a near hit.
 /// Delegates to `ix_lookup_other_priv_owner` (which filters `ix.test_lineages`,
-/// same-file owners, and `ix_priv_kin`). Only live `ix.privs` carries `file_only`
-/// rows (`QueryStd.overlay` discards frozen-index faults and `QueryStd.mount`
-/// rejects same-package checkout files).
+/// same-file owners, and `ix_priv_kin`). Only live `ix.privs` yields
+/// `file_only: true` because `freeze_names` omits `file_only` rows from
+/// `ix.frozen.privs` (`QueryStd.overlay` discards frozen-index faults and
+/// `QueryStd.mount` rejects same-package checkout files).
 priv fn fb_file_private_companion(
     ix: NameIndex,
     path: str,

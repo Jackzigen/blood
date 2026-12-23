@@ -2397,15 +2397,19 @@ test "frozen_bind: provide file-private companion skips test lineages and cross-
     ]
     let seed = stage_projected(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: owner }] }, .WhenClean, 1)?
     let base = stage_mounted(IngestDelta { pkgs: pkgs.clone(), ops: [DeltaOp.Upsert { unit: caller.clone() }] }, .WhenClean, 1, seed.index.clone())?
-    assert base.faults.len() == 1 && base.faults[0].diags[0].code is blood.Code.PrivacyViolation
+    assert base.faults.len() == 1 && base.faults[0].diags[0].code is .PrivacyViolation
 
     let pk = NsShortKey { pkg: pkg_id_of_path(seed.index.pkgs, "lib/a.blood"), ns: "probe.Dig", short: "Live" }
     let .Some(po) = seed.index.privs.get_view(pk) else { fail NotFound {} }
     let test_ix = seed.index.clone()
     let _ = test_ix.test_lineages.insert(po.lineage)
     let r_test = stage_mounted(IngestDelta { pkgs, ops: [DeltaOp.Upsert { unit: caller }] }, .WhenClean, 1, test_ix)?
-    assert r_test.faults.len() == 1 && r_test.faults[0].diags[0].code is blood.Code.UnboundName
-    assert r_test.faults[0].diags[0].args[0] is blood.DiagArg.Word { text: "probe.Dig.Live" }
+    assert r_test.faults.len() == 1 && r_test.faults[0].diags.len() == 1
+    let d_test = r_test.faults[0].diags[0]
+    assert d_test.code is .UnboundName && d_test.args.len() == 2
+    assert d_test.args[0] is .Word { text: "probe.Dig.Live" }
+    let .Word { text: t_msg } = d_test.args[1] else { fail NotFound {} }
+    assert t_msg == blood.resolve.unknown_layer_message("probe.Dig.Live", "")
 
     // Same-package cross-realm isolation: both callers share the root package, differing only by realm.
     let shared_pkg: Vec<blood.PkgMeta> = [
@@ -2417,9 +2421,13 @@ test "frozen_bind: provide file-private companion skips test lineages and cross-
     let comp_seed = stage_projected(IngestDelta { pkgs: shared_pkg.clone(), ops: [DeltaOp.Upsert { unit: comp_owner }] }, .WhenClean, 1)?
     let comp_sib = fb_unit("compiler/sec2.blood", "namespace blood.sec;\nfn f() { provide { Gate.Live } { () } }\n")
     let r_same = stage_mounted(IngestDelta { pkgs: shared_pkg.clone(), ops: [DeltaOp.Upsert { unit: comp_sib }] }, .WhenClean, 1, comp_seed.index.clone())?
-    assert r_same.faults.len() == 1 && r_same.faults[0].diags[0].code is blood.Code.PrivacyViolation
+    assert r_same.faults.len() == 1 && r_same.faults[0].diags[0].code is .PrivacyViolation
     let user_caller = fb_unit("src/app.blood", "namespace blood.sec;\nfn f() { provide { Gate.Live } { () } }\n")
     let r_realm = stage_mounted(IngestDelta { pkgs: shared_pkg, ops: [DeltaOp.Upsert { unit: user_caller }] }, .WhenClean, 1, comp_seed.index)?
-    assert r_realm.faults.len() == 1 && r_realm.faults[0].diags[0].code is blood.Code.UnboundName
-    assert r_realm.faults[0].diags[0].args[0] is blood.DiagArg.Word { text: "blood.sec.Gate.Live" }
+    assert r_realm.faults.len() == 1 && r_realm.faults[0].diags.len() == 1
+    let d_realm = r_realm.faults[0].diags[0]
+    assert d_realm.code is .UnboundName && d_realm.args.len() == 2
+    assert d_realm.args[0] is .Word { text: "blood.sec.Gate.Live" }
+    let .Word { text: r_msg } = d_realm.args[1] else { fail NotFound {} }
+    assert r_msg == blood.resolve.unknown_layer_message("blood.sec.Gate.Live", "")
 }
