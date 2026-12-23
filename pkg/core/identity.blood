@@ -90,7 +90,7 @@ pub fn ContentDigest.load_le(raw: [u8], at: u64) -> Option<ContentDigest> {
     })
 }
 
-/// Format 31 adds deferred trait method proofs to generic contracts in TypedCore.
+/// Format 31 adds generic contract proofs to TypedCore and flags them in CheckedUnit.
 /// Format 30 carries source binder indices in BIR and layer members in source maps
 /// (BIR wire v31, `b2.solved-unit.v19`, `b2.query.seal.v32`, `b2.query.selection.v26`).
 /// Format 29 adds explicit `CCallback.ctx_param: Option<u8>` and `CSignature.ctx_params: Vec<u8>`
