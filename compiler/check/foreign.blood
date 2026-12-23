@@ -423,9 +423,9 @@ priv fn c_abi_named_seen(env: blood.Sigs, row: u32, types: blood.Types, slot: bl
 priv fn c_abi_slice_ptr(env: blood.Sigs, row: u32, types: blood.Types, p: blood.SigParam, index: u32, mut seen: ForeignWalk) -> ForeignParam fails { ForeignRefused } {
     let at = ForeignAt.Param { index }
     let refuse = ForeignRefused { at, need: ForeignNeed.SlicePtr }
+    let .Some((elem, nullable)) = foreign_slice_ptr_elem(env, row, types, p.ty) else { fail refuse }
     if p.binder is blood.Binder.Move { fail ForeignRefused { at, need: ForeignNeed.Lent } }
     let writable = p.binder is blood.Binder.Mut
-    let .Some((elem, nullable)) = foreign_slice_ptr_elem(env, row, types, p.ty) else { fail refuse }
     if !flat_elem_crosses(flat_class_at_seen(env, row, types, elem, 0, foreign_param_flow(CrossingDir.Extern), mut seen), writable) { fail refuse }
     ForeignParam.C { param: compiler.CParam.SlicePtr { writable, nullable } }
 }

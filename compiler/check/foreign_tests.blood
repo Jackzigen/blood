@@ -3443,3 +3443,122 @@ test "foreign_ty_eq compares Mut, Buf, Simd, Closure and Variant, and bounds rec
     assert foreign_ty_eq(env, 0, types, fo_ty(shallow_a), fo_ty(shallow_b), 0u32)
     assert !foreign_ty_eq(env, 0, types, fo_ty(deep_a), fo_ty(deep_b), 0u32)
 }
+
+/// Foreign service fixture with a flat `@repr(C)` struct (`Info`), a non-`@repr(C)` struct
+/// (`Plain`), `std.Option`, and a look-alike `FakeOpt` for `@ptr` regression tests.
+/// Types: 0: u64, 1: Info, 2: Plain, 3: Option<Info>, 4: [Info], 5: Option<[Info]>, 6: [Plain],
+/// 7: FakeOpt<[Info]>, 8: [[Info]].
+priv fn fo_ptr_struct_env(move ops: Vec<blood.SigOp>) -> blood.Sigs {
+    let u32t = blood.TyNode.Int { signed: false, bits: 32 }
+    let u64t = blood.TyNode.Int { signed: false, bits: 64 }
+    let info = fo_sig([u32t.clone()], blood.SigNode.Struct {
+        origin: fo_origin(910),
+        fields: [fo_field("w", 0)],
+        ownership: blood.DeclOwnership.Copy,
+        repr: blood.StructRepr.C { nopad: false },
+    }, 0)
+    let plain = fo_sig([u32t], blood.SigNode.Struct {
+        origin: fo_origin(911),
+        fields: [fo_field("w", 0)],
+        ownership: blood.DeclOwnership.Copy,
+        repr: blood.StructRepr.Default,
+    }, 0)
+    let opt = fo_sig([blood.TyNode.Param { index: 0 }], blood.SigNode.Enum {
+        origin: blood.STD_OPTION_ORIGIN,
+        variants: [blood.SigVariant { name: "None", fields: [] }, blood.SigVariant { name: "Some", fields: [fo_field("value", 0)] }],
+        ownership: blood.DeclOwnership.Affine,
+    }, 1)
+    let fake_opt = fo_sig([blood.TyNode.Param { index: 0 }], blood.SigNode.Enum {
+        origin: fo_origin(912),
+        variants: [blood.SigVariant { name: "None", fields: [] }, blood.SigVariant { name: "Some", fields: [fo_field("value", 0)] }],
+        ownership: blood.DeclOwnership.Affine,
+    }, 1)
+    let tys: Vec<blood.TyNode> = [
+        u64t,
+        fo_named(0, []),
+        fo_named(1, []),
+        fo_named(2, [fo_ty(1)]),
+        blood.TyNode.Slice { elem: fo_ty(1) },
+        fo_named(2, [fo_ty(4)]),
+        blood.TyNode.Slice { elem: fo_ty(2) },
+        fo_named(3, [fo_ty(4)]),
+        blood.TyNode.Slice { elem: fo_ty(4) },
+    ]
+    let svc = fo_sig(tys, blood.SigNode.Service { origin: fo_origin(913), ops, foreign: true }, 0)
+    blood.Sigs {
+        slot: [0],
+        defs: [blood.Hash { a: 960 + i, b: 0, c: 0, d: 0 } for i in 0..5],
+        sigs: [svc, info, plain, opt, fake_opt],
+        edges: [[Option.Some(1u32), Option.Some(2u32), Option.Some(3u32), Option.Some(4u32)], [], [], [], []],
+    }
+}
+
+priv fn fo_ptr_screen_diag(op: blood.SigOp, trust: blood.PackageTrust) -> Option<(blood.Site, str)> {
+    let e = fo_ptr_struct_env([fo_op("ok_op", [fo_view(0)], 0, false), op.clone()])
+    let path = if trust is blood.PackageTrust.Std { "std/ffi.blood" } else { "repro.blood" }
+    try { check_foreign_service_sigs_c_abi(e, 0, e.sigs[0], path, "repro.C", Option.Some(trust))?; Option.None } catch {
+        blood.Rejected { diags } => if diags.len() == 1 && diags[0].code is blood.Code.ExternSignature && diags[0].args.len() == 1 && diags[0].args[0] is blood.DiagArg.Word { text } {
+            Option.Some((diags[0].site, text.clone()))
+        } else { Option.None }
+    }
+}
+
+test "@ptr refuses a @repr(C) struct directly (view, mut, move, Option) and accepts slices of flat @repr(C) structs" {
+    let env = fo_ptr_struct_env([])
+    // Direct @ptr on @repr(C) struct (view, mut, move) or Option<Info> fails SlicePtr.
+    assert fo_refused_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_view(1), fo_view(0)], 0, false), 2), ForeignAt.Param { index: 1 }, ForeignNeed.SlicePtr)
+    assert fo_refused_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Mut, 1), fo_view(0)], 0, false), 2), ForeignAt.Param { index: 1 }, ForeignNeed.SlicePtr)
+    assert fo_refused_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Move, 1), fo_view(0)], 0, false), 2), ForeignAt.Param { index: 1 }, ForeignNeed.SlicePtr)
+    assert fo_refused_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_view(3), fo_view(0)], 0, false), 2), ForeignAt.Param { index: 1 }, ForeignNeed.SlicePtr)
+    // Without @ptr, @repr(C) struct crosses as StructPtr (view/mut/Option) or Record (move).
+    assert fo_shape_in(env, fo_op("copy", [fo_view(0), fo_view(1), fo_view(0)], 0, false))? == "u64, record, u64 -> u64"
+    assert fo_shape_in(env, fo_op("copy", [fo_view(0), fo_p(blood.Binder.Mut, 1), fo_view(0)], 0, false))? == "u64, record C writes, u64 -> u64"
+    assert fo_shape_in(env, fo_op("copy", [fo_view(0), fo_p(blood.Binder.Move, 1), fo_view(0)], 0, false))? == "u64, record by value, u64 -> u64"
+    assert fo_shape_in(env, fo_op("copy", [fo_view(0), fo_view(3), fo_view(0)], 0, false))? == "u64, record or null, u64 -> u64"
+    // With @ptr, slices and Option<[Info]> of flat @repr(C) structs cross as SlicePtr; move [Info] fails Lent.
+    assert fo_shape_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_view(4), fo_view(0)], 0, false), 2))? == "u64, slice pointer, u64 -> u64"
+    assert fo_shape_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Mut, 4), fo_view(0)], 0, false), 2))? == "u64, slice pointer C writes, u64 -> u64"
+    assert fo_shape_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_view(5), fo_view(0)], 0, false), 2))? == "u64, slice pointer or null, u64 -> u64"
+    assert fo_shape_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Mut, 5), fo_view(0)], 0, false), 2))? == "u64, slice pointer C writes or null, u64 -> u64"
+    assert fo_refused_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Move, 4), fo_view(0)], 0, false), 2), ForeignAt.Param { index: 1 }, ForeignNeed.Lent)
+    // Non-@repr(C) struct fails both directly and as a @ptr slice element.
+    assert fo_refused_in(env, fo_op("copy", [fo_view(0), fo_view(2), fo_view(0)], 0, false), ForeignAt.Param { index: 1 }, ForeignNeed.Flat)
+    assert fo_refused_in(env, fo_ptr(fo_op("copy", [fo_view(0), fo_view(6), fo_view(0)], 0, false), 2), ForeignAt.Param { index: 1 }, ForeignNeed.SlicePtr)
+
+    // Declaration-time C ABI screen rejects invalid @ptr shapes at DeclSitePart.Op in both user and std realms.
+    let op_site = blood.Site.Decl { part: blood.DeclSitePart.Op { index: 1 } }
+    for bad_op in [
+        fo_ptr(fo_op("copy", [fo_view(0), fo_view(1), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Mut, 1), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Move, 1), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_view(3), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_view(0), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_view(7), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_view(8), fo_view(0)], 0, false), 2),
+    ] {
+        for trust in [blood.PackageTrust.User, blood.PackageTrust.Std] {
+            let Option.Some((site, msg)) = fo_ptr_screen_diag(bad_op, trust) else { assert false; return }
+            assert site == op_site && msg.contains("repro.C.copy parameter 2") && msg.contains("@repr(C)") && msg.contains("Option<[T]>")
+        }
+    }
+    let Option.Some((move_site, move_msg)) = fo_ptr_screen_diag(fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Move, 4), fo_view(0)], 0, false), 2), blood.PackageTrust.User) else { assert false; return }
+    assert move_site == op_site && move_msg.contains("repro.C.copy parameter 2 (move)") && move_msg.contains("lend it without mut or move")
+
+    // Valid @ptr slices and std.Option<[Info]> pass declaration screening (with incremental Option hop).
+    for good_op in [
+        fo_ptr(fo_op("copy", [fo_view(0), fo_view(4), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Mut, 4), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_view(5), fo_view(0)], 0, false), 2),
+        fo_ptr(fo_op("copy", [fo_view(0), fo_p(blood.Binder.Mut, 5), fo_view(0)], 0, false), 2),
+    ] {
+        assert fo_ptr_screen_diag(good_op, blood.PackageTrust.User) is Option.None
+    }
+    let hop_env = fo_ptr_struct_env([fo_ptr(fo_op("copy", [fo_view(0), fo_view(5), fo_view(0)], 0, false), 2)])
+    let fresh = ForeignScreenRows.of(0, hop_env.sigs[0])
+    assert check_foreign_service_sig_c_abi(fresh, "repro.blood", "repro.C", Option.Some(blood.PackageTrust.User))? == ForeignScreenStep.Need { from: 0, slot: 2 }
+    let resolved = ForeignScreenRows.of(0, hop_env.sigs[0])
+    resolved.found(0, 2, 3, env.sigs[3])
+    assert check_foreign_service_sig_c_abi(resolved, "repro.blood", "repro.C", Option.Some(blood.PackageTrust.User))? == ForeignScreenStep.Need { from: 0, slot: 0 }
+    resolved.found(0, 0, 1, env.sigs[1])
+    assert check_foreign_service_sig_c_abi(resolved, "repro.blood", "repro.C", Option.Some(blood.PackageTrust.User))? == ForeignScreenStep.Done
+}
