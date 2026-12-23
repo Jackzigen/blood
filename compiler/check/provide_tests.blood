@@ -2305,12 +2305,22 @@ test "issue #1821: main_callee_guard allows Type.main, parameterized main, and v
             blood.Rejected { diags } => diags.len() == 1 && diags[0].code is .ServiceWiring
         }
     }
+
+    // Empty-path self-calls check `env.subject_kind is .TopFn` to stay aligned with `provide_is_entry`.
+    let self_path = blood.SlotPath { slots: [] }
+    let self_base = cs_layer_env(cs_fn_sig([]), cs_fn_sig([]), dummy_svc, .None, ["repro.main", "std.sys.Fs"])
+    let self_top = Env { home: "repro.main", path: "apps/repro/main.blood", trust: .Some(pkg.trust), pkg: .Some(pkg.clone()), own_pkg: .Some(pkg.id), row_pkgs: rows.clone(), row_trusts: trusts.clone(), subject_kind: .TopFn, ..self_base.clone() }
+    assert try { main_callee_guard(self_top, true, self_path, .Whole)?; false } catch {
+        blood.Rejected { diags } => diags.len() == 1 && diags[0].code is .ServiceWiring
+    }
+    let self_layer_op = Env { home: "repro.main", path: "apps/repro/main.blood", trust: .Some(pkg.trust), own_pkg: .Some(pkg.id), pkg: .Some(pkg), row_pkgs: rows, row_trusts: trusts, subject_kind: .LayerOp, ..self_base }
+    main_callee_guard(self_layer_op, true, self_path, .Whole)?
 }
 
 test "issue #1821: methods, associated fns, trait ops, and service ops named main can be called from ordinary fns while free fn main stays a root" {
     let w = cs_world(
         "std.tasks",
-        "namespace std.tasks;\npub service Tasks { fn width() -> u64; }\npub layer PoolTasks: Tasks { fn width() -> u64 { 8u64 } }\npub fn par_map<T, U>(items: [T], f: |T| -> U from {}) -> U needs { Tasks } { let _ = Tasks.width(); f(items[0]) }\n",
+        "namespace std.tasks;\npub service Tasks { fn width() -> u64; }\npub layer PoolTasks: Tasks { fn width() -> u64 { 8u64 } }\npub fn par_map<T, U>(items: [T], f: T -> U) -> U needs { Tasks } { let _ = Tasks.width(); f(items[0]) }\n",
         "std/tasks/repro_mock.blood",
     )?
     cs_world_add(
@@ -2333,18 +2343,13 @@ test "issue #1821: methods, associated fns, trait ops, and service ops named mai
     ]
     assert row_pkgs.len() == w.env.names.len()
 
-    // Ordinary function calling receiver method p.main(), qualified Page.main(p), associated Banner.main(),
-    // trait op HasMain.main(x), and service op Layout.main().
     assert cs_status_pkg(w, "namespace repro; pub fn render(p: Page) -> u64 { p.main() + Page.main(p) + Banner.main() }", "apps/repro/main.blood", "repro.render", pkg, row_pkgs.clone()) == "ok"
     assert cs_status_pkg(w, "namespace repro; pub fn use_trait<T: HasMain>(x: T) -> u64 { HasMain.main(x) }", "apps/repro/main.blood", "repro.use_trait", pkg, row_pkgs.clone()) == "ok"
     assert cs_status_pkg(w, "namespace repro; pub fn use_svc() -> u64 needs { Layout } { Layout.main() }", "apps/repro/main.blood", "repro.use_svc", pkg, row_pkgs.clone()) == "ok"
-    // Barred callback (par_map worker) calling Page.main(p) and Banner.main().
     assert cs_status_pkg(w, "namespace repro; test \"t\" { provide { std.tasks.PoolTasks } { let xs: [u64] = [1u64]; let out: u64 = std.tasks.par_map(xs) { x => let p = Page { title: x }; p.main() + Banner.main() }; let _ = out; } }", "apps/repro/t.blood", "repro.t", pkg, row_pkgs.clone()) == "ok"
-    // Program root fn main() and test calling Page.main and Banner.main.
     assert cs_status_pkg(w, "namespace repro; pub fn main() { let p = Page { title: 1u64 }; let _ = p.main() + Banner.main(); }", "apps/repro/main.blood", "repro.main", pkg, row_pkgs.clone()) == "ok"
     assert cs_status_pkg(w, "namespace repro; test \"t2\" { let p = Page { title: 2u64 }; let _ = p.main() + Banner.main(); }", "apps/repro/t.blood", "repro.t2", pkg, row_pkgs.clone()) == "ok"
 
-    // Positive control: ordinary function calling free program-root fn main() is STILL rejected.
     let bad = cs_status_pkg(w, "namespace repro; pub fn bad() { main() }", "apps/repro/main.blood", "repro.bad", pkg, row_pkgs)
     assert bad.starts_with("rej:service_wiring:") && bad.contains("program root")
 }

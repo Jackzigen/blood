@@ -1117,32 +1117,29 @@ test "issue #1821: non-pkg package with unfolded Type.main and lowercase compani
         b2b_put(root, "apps/repro/repro_tests.blood", tests_src)
         let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 7, b: 2, c: 9, d: 81 }, "")?
 
-        // Check passes when ordinary functions call Page.main, page.main, Banner.main, trait/service main.
         let ck = b2b_check(root, db, id)
         assert ck.code == 0u8
 
         // Placed under `apps/` (outside `uw_is_library_file`) with `lib_export` in `Wiring.TestOnly`:
         // neither unfolded `(ns: "repro.Unfolded", label: "main")` nor folded lowercase companion
         // `(ns: "repro", label: "page.main")` classifies `apps/repro` as binary, so `unwired_export` does not fire.
-        let lint_out = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
+        let lint_out = b2b_lint(root, b2b_inv(db, .Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
         assert lint_out.code == 0u8 && !lint_out.text.contains("unwired_export")
         // Symbol target forces full-graph wiring (`lint_k2_pkg_kinds` + `lint_k2_graph_and_wiring`).
-        let sym_out = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["repro.lib_export"], fix: .None }), id)
+        let sym_out = b2b_lint(root, b2b_inv(db, .Lint { targets: ["repro.lib_export"], fix: .None }), id)
         assert sym_out.code == 0u8 && !sym_out.text.contains("unwired_export")
 
-        // Omitted build entry refuses with missing `entry:` field instead of picking `Type.main`.
         let sys = blood.drive_core.system_disk()
-        let cmd = Command.Build { entry: "", out: "" }
-        let resolved = cli_resolve_build_cmd(mut sys, cmd, "$root/apps/repro")
+        let resolved = cli_resolve_build_cmd(mut sys, .Build { entry: "", out: "" }, "$root/apps/repro")
         assert match resolved {
             .Ok(_) => false
             .Err(msg) => msg.contains("has no `entry:` field")
         }
 
-        // Positive control: adding a real namespace-root `repro.main` DOES classify `apps/repro` as
-        // binary and fires `unwired_export` on test-only `lib_export`, proving the setup above was active.
+        // Positive control: a real namespace-root `repro.main` classifies `apps/repro` as binary
+        // and fires `unwired_export` on test-only `lib_export`, proving the setup above was active.
         b2b_put(root, "apps/repro/entry.blood", "namespace repro;\npub fn main() -> u64 { 0u64 }\n")
-        let bin_lint = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
+        let bin_lint = b2b_lint(root, b2b_inv(db, .Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
         assert bin_lint.code == 1u8 && bin_lint.text.contains("unwired_export") && bin_lint.text.contains("lib_export")
     }
 }

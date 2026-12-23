@@ -583,7 +583,7 @@ priv fn lint_k2_pkg_kinds(nodes: [LintNode], entries: [blood_core.DefEntry], pro
     let any_entry = false
     for n in nodes {
         if n.path != "" && manifest_entries.contains(n.full) { lint_mark_binary_pkg(mut kinds, n.path) }
-        if n.trust is blood.PackageTrust.Std || !(lint_k2_tag_of(n.tag) is .Some(.Fn)) || n.vis is .Private { continue }
+        if n.trust is .Std || !(lint_k2_tag_of(n.tag) is .Some(.Fn)) || n.vis is .Private { continue }
         let label = entries[n.entry_idx].name.label
         if (lint_is_implicit_main_entry(label, n.full) || n.full == DEAD_PROGRAM_ENTRY) && !q_is_test_file(n.path) {
             any_entry = true
