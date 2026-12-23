@@ -10,6 +10,7 @@ pub fn parse_contracts(mut c: ParseCursor, mut tree: Surface) -> Vec<SurfaceCont
             fail parse_gap(peek_lo(c), "expected contract condition")
         }
         let cond = parse_expr_mode(mut c, mut tree, false)?
+        if at_punct(c, Punct.Comma) { fail parse_gap(peek_lo(c), "a `requires`/`ensures` clause takes one condition; join conditions with `&&`, e.g. `requires a > 0 && b > 0`") };
         contracts.push(SurfaceContract { promise, cond })
     };
     contracts

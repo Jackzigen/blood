@@ -250,6 +250,12 @@ test "item refuses a repeated value parameter naming both places" {
     assert item_accepted("fn f(a: A, b: B) { a }")
 }
 
+// A comma between `requires` conditions names the join, not the missing body (#2573).
+test "item names the comma between two requires conditions" {
+    assert parse_refused_saying("fn f(a: u64, b: u64) -> u64 requires a > 0, b > 0 { a + b }", 42, "a `requires`/`ensures` clause takes one condition; join conditions with `&&`, e.g. `requires a > 0 && b > 0`")?
+    assert item_accepted("fn f(a: u64, b: u64) -> u64 requires a > 0 && b > 0 { a + b }")
+}
+
 /// An ignored parameter may be written `_` (stored as `""`, matching closure parameters) and
 /// repeat without colliding with another `_` or with the escaped identifier `r#_`.
 test "item accepts wildcard underscore parameters across item forms and binders" {
