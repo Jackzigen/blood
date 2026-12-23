@@ -202,7 +202,7 @@ test "derive_tokens fails with Refused on invalid shapes, fn arity, and enum var
             needs: [],
         },
         doc: "",
-    }) is Option.Some(v) && v == bad_target
+    }) is .Some(v) && v == bad_target
     let bad_var = "expected a fieldless variant with a nonempty terminal spelling"
     assert token_shape_refusal(std.meta.DefShape.Enum { linear: false, variants: [token_test_variant("Empty", "")] }) is Option.Some(v) && v == "Empty: $bad_var"
     assert token_shape_refusal(std.meta.DefShape.Enum { linear: false, variants: [token_test_variant("Space", "a b")] }) is Option.Some(v) && v == "Space: $bad_var"
