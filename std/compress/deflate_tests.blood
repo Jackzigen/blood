@@ -40,12 +40,19 @@ priv struct ErrVector { priv label: str, priv frame: Frame, priv stream_hex: str
 priv struct PrefixCase { priv label: str, priv frame: Frame, priv stream_hex: str, priv max_out: u64, priv want: InflatePrefix, priv want_text: str }
 
 priv const DYN_1000_HEX: str = "edcaa10d00300804c0555e31400740215e561314fac3feb27334e1f4e1b283530a4f0fd5309a17b24ab4fcd08cc7d5c83261f3e6cd3fe607"
+
 priv const NARROW_WINDOW_ZLIB_HEX: str = "081db3896bdcc21377ac8f65b143cef46b36bfef04afeb3097120a54dc3a35d1f9c03bddd0dfc93de5ff1e6cfbfa533d7ebd669dcef4fb212c9fadafb0257147289ecf509d73fa1d13fbffb32529abbfefaecd527db67fd1944edeec099fc28eb9bdfc909717c5ba727f61fd750f86c89522dee676471be64efe5de5f367c782e299721f2e3319f6b3f4579614b2acfbbca7f15ce4e2ef3ec7a74e51669b704d84ebab659077fe81105ba98d6b5a6b9298378bde5d36a77a8bedbac8a4b907cffc39e377437219a790c13ebf55d7b3aea4cde79f1e5825cf20f33c7966835ffd6731b793b555fbef15ae3698a5f42fc6d751c23ae1cd218d438b3b234f2637db27ce5c9db463c1fc63c77f9ffb14deeba09f9f34afcff9b3ec6999eb192a87220ead4d4a7c7e9e777dde1dfdd04dbf565e6dbe92dfa475e8dcfdead8bdaa8cdb1f5ad5ae505eefffe8cface2a3cf634d145bb7ed4c299ac77ff5e6cda857566eced718edef5c3839b7e350a3f3dcb0e3da97a76924ece994cb383ef3ffbfd99375b40f4cb7e37f19f5ff6b5c7644835df54af64dd7f9cbdc5b16b8bddfb220aeb947efebdaf45f2726097d343fb08e559adf28c76634660669cc00007128a0da"
+
 priv const HELLO_STORED_HEX: str = "010500faff68656c6c6f"
+
 priv const HELLO_FIXED_HEX: str = "cb48cdc9c90700"
+
 priv const HELLO_ZLIB_STORED_HEX: str = "7801010500faff68656c6c6f062c0215"
+
 priv const HELLO_ZLIB_FIXED_HEX: str = "789ccb48cdc9c90700062c0215"
+
 priv const EMPTY_ZLIB_HEX: str = "789c030000000001"
+
 priv const FDICT_ZLIB_HEX: str = "78bb00000001030000000001"
 
 priv const RAW_VECTORS: [RawVector; 5] = [
@@ -173,25 +180,40 @@ priv const CONST_DYN_RAW: [u8; 223] = [
 
 // 16 explicit `@budget` wrappers guarding warm-reuse and tiered heap allocations.
 @budget(max_heap_allocs: 0) priv fn inflate_scratch_zero_alloc(input: [u8], options: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_with_scratch_into(input, options, mut scratch, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_zlib_into(input: [u8], mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_into(input, Options.default(), mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_deflate_tiny(src: [u8], mut out: Vec<u8>) { deflate_into(src, mut out) }
+
 @budget(max_heap_allocs: 0) priv fn budget_deflate_small(src: [u8], mut out: Vec<u8>) { deflate_into(src, mut out) }
+
 @budget(max_heap_allocs: 4) priv fn budget_deflate_heap_tiered(src: [u8], mut out: Vec<u8>) { deflate_into(src, mut out) }
+
 @budget(max_heap_allocs: 0) priv fn budget_deflate_scratch_raw(src: [u8], level: u8, mut scratch: CompressScratch, mut out: Vec<u8>) -> u64 { deflate_level_with_scratch_into(src, level, mut scratch, mut out) }
+
 @budget(max_heap_allocs: 0) priv fn budget_deflate_scratch_default(src: [u8], mut scratch: CompressScratch, mut out: Vec<u8>) -> u64 { deflate_with_scratch_into(src, mut scratch, mut out) }
+
 @budget(max_heap_allocs: 0) priv fn budget_deflate_scratch_zlib(src: [u8], level: u8, mut scratch: CompressScratch, mut out: Vec<u8>) -> u64 { deflate_zlib_level_with_scratch_into(src, level, mut scratch, mut out) }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_double_scratch_raw(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_with_scratch_into(input, opts, mut scratch, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_double_raw(input: [u8], opts: Options, mut out: Vec<u8>) -> u64 fails { Error } { inflate_into(input, opts, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_double_scratch_zlib(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_with_scratch_into(input, opts, mut scratch, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_double_zlib(input: [u8], opts: Options, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_into(input, opts, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_scratch_dyn(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_with_scratch_into(input, opts, mut scratch, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_scratch_zlib(input: [u8], opts: Options, mut scratch: InflateScratch, mut out: Vec<u8>) -> u64 fails { Error } { inflate_zlib_with_scratch_into(input, opts, mut scratch, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_consumed_tiny(input: [u8], options: Options, max_window: u64, mut scratch: InflateScratch, mut out: Vec<u8>) -> InflatedInto fails { Error } { inflate_consumed_with_scratch_into(input, options, max_window, mut scratch, mut out)? }
+
 @budget(max_heap_allocs: 0) priv fn budget_inflate_consumed_tiny_oneshot(input: [u8], options: Options, max_window: u64, mut out: Vec<u8>) -> InflatedInto fails { Error } { inflate_consumed_into(input, options, max_window, mut out)? }
 
 priv fn raw_outcome(bytes: [u8], max_out: u64) -> Result<Vec<u8>, Error> { try { .Ok(inflate_raw(bytes, max_out)?) } catch { err => .Err(err) } }
 
-priv fn ok_probe(bytes: [u8], max_out: u64, n: u64, b0: u8, bi: u64, bv: u8, blast: u8) -> bool { match raw_outcome(bytes, max_out) { .Ok(g) => g.len() == n && g[0] == b0 && g[bi] == bv && g[n - 1] == blast, .Err(_) => false } }
+priv fn ok_probe(bytes: [u8], max_out: u64, n: u64, b0: u8, bi: u64, bv: u8, blast: u8) -> bool { raw_outcome(bytes, max_out) is .Ok(g) && g.len() == n && g[0] == b0 && g[bi] == bv && g[n - 1] == blast }
 
 priv fn const_decode_probe() -> bool {
     let (cs, cw) = (code_empty(), code_empty())
@@ -218,8 +240,6 @@ priv fn const_deflate_probe() -> u64 {
 }
 
 priv const DEFLATE_EXTEND_CONST_PROBE: u64 = const_deflate_probe()
-
-priv fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 
 priv fn zero_step() -> Step { make_step(0, 0, 0, 0, 0) }
 
@@ -516,7 +536,7 @@ priv fn push_repeat_bytes(mut want: Vec<u8>, dist: u64, count: u64) {
 priv fn bits_push_zeros_rle(mut w: BitBuf, n: u64) {
     let rem = n
     while rem > 0 {
-        let chunk = min_u64(rem, 138)
+        let chunk = std.num.min(rem, 138)
         bits_push_seq(mut w, [(0, 1), (chunk - 11, 7)])
         rem -= chunk
     }
@@ -918,9 +938,9 @@ priv fn make_tape_payload(mut tape: std.Tape, max_len: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity_u8(n)
     while out.len() < n {
         if out.len() > 0 && tape.bool() {
-            let cap = min_u64(out.len(), WINDOW)
-            let dist = 1 + tape.pick(if tape.bool() { min_u64(cap, 64) } else { cap })
-            push_repeat_bytes(mut out, dist, min_u64(3 + tape.pick(256), n - out.len()))
+            let cap = std.num.min(out.len(), WINDOW)
+            let dist = 1 + tape.pick(if tape.bool() { std.num.min(cap, 64) } else { cap })
+            push_repeat_bytes(mut out, dist, std.num.min(3 + tape.pick(256), n - out.len()))
         } else { out.push(tape.pick(256).to_u8()) }
     }
     out
@@ -1217,7 +1237,7 @@ test "Adler-32 golden vectors, SIMD boundaries, max seeds, and multi-block corru
 test "Adler-32 incremental split model matches scalar reference" (seed: u64) {
     let (tape, edge_lens, hi_seeds): (std.Tape, [u64; 10], [u32; 4]) = (std.tape.fresh(seed), [0, 1, 15, 16, 17, 31, 32, 33, 63, 64], [1, 0xfff0_fff0, 0xffff_ffff, 0xfff1_0000])
     for _ in 0..100u64 {
-        let (init, n): (u32, u64) = (if tape.bool() { hi_seeds[tape.pick(4)] } else { tape.uint_span(0, 0xffff_ffff).to_u32() }, if tape.bool() { edge_lens[tape.pick(10)] } else { tape.pick(601) })
+        let (init, n): (u32, u64) = (if tape.bool() { hi_seeds[tape.pick(hi_seeds.len())] } else { tape.uint_span(0, 0xffff_ffff).to_u32() }, if tape.bool() { edge_lens[tape.pick(edge_lens.len())] } else { tape.pick(601) })
         let buf = if tape.pick(5) == 0 { vec_u8_filled(n, 0xff) } else { prng_bytes(1 + tape.uint_span(0, 0xffff_ffff), n) }
         let bv = buf.view_of()
         let (pos, running, parts) = (0u64, init, 1 + tape.pick(4))
@@ -2001,10 +2021,10 @@ test "compact tiny inflate and TINY_INFLATE_MAX 384 crossover" {
     for i in 0..800u64 { dyn_src[i * 2] = (65 + (i % 13)).to_u8() }
     let dyn_raw = deflate_level(dyn_src.view_of(), 6)
     assert ((dyn_raw[0] >> 1) & 3) == 2
-    for cut in 0..min_u64(dyn_raw.len(), 128) {
+    for cut in 0..std.num.min(dyn_raw.len(), 128) {
         assert cleared_scratch_err(.Raw, dyn_raw.view_of()[0..cut], Options { max_out: 4_096 }, mut cold, mut out) is .Some(.Truncated | .Malformed)
     }
-    for back in 1..min_u64(17, dyn_raw.len()) {
+    for back in 1..std.num.min(17u64, dyn_raw.len()) {
         assert cleared_scratch_err(.Raw, dyn_raw.view_of()[0..dyn_raw.len() - back], Options { max_out: 4_096 }, mut cold, mut out) is .Some(.Truncated | .Malformed)
     }
     let tmpl: [u8] = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 02f1acc586a63b641a9afa5e8252375dc583535f\nauthor Alice <alice@example.org> 1766138400 -0800\ncommitter Alice <alice@example.org> 1766138400 -0800\n\ncompact inflate parity test payload with repeated words: tree parent author committer payload parity test\n"
@@ -2383,8 +2403,8 @@ test "fixed-block window and overlapping match model matches replay" (seed: u64)
         let (w, want, ops, max_d) = (bits_fixed(0), Vec.with_capacity_u8(1_024), 1 + tape.pick(24), 0u64)
         for _ in 0..ops {
             if want.len() > 0 && tape.bool() {
-                let cap = min_u64(want.len(), WINDOW)
-                let (dist, mlen) = (if tape.bool() { min_u64(edge_d[tape.pick(10)], cap) } else { 1 + tape.pick(cap) }, 3 + tape.pick(256))
+                let cap = std.num.min(want.len(), WINDOW)
+                let (dist, mlen) = (if tape.bool() { std.num.min(edge_d[tape.pick(edge_d.len())], cap) } else { 1 + tape.pick(cap) }, 3 + tape.pick(256))
                 bits_push_fixed_match(mut w, mlen, dist)
                 push_repeat_bytes(mut want, dist, mlen)
                 if dist > max_d { max_d = dist }
@@ -2860,7 +2880,7 @@ test "extend_match, extend_match_16, extend_match_32, and 15-bit L1 exact window
         let src = prng_bytes(0x1200_0000_0000_0001 + si * 9_973, sz)
         if sz >= 32_800 {
             for k in 0..280u64 { src[1_000 + k] = ((k * 29 + 7) & 255).to_u8() }
-            for k in 0..min_u64(280, sz - 32_767) { src[32_767 + k] = src[k] }
+            for k in 0..std.num.min(280u64, sz - 32_767) { src[32_767 + k] = src[k] }
         }
         let op = Options { max_out: sz, size_hint: sz }
         assert std.bytes.eq(inflate(deflate_level(src.view_of(), 1), op)?, src.view_of())
@@ -3010,7 +3030,7 @@ test "planned encoder links_add, tag layout, plan_run_both_4, periodic trim, and
     for k in 0..259u64 { tbl[PLAN_COSTS + k] = canary }
     tbl[PLAN_LENGTHS - 2] = PLAN_NEVER
     tbl[PLAN_LENGTHS - 1] = PLAN_NEVER
-    for k in 0..520u64 { tbl[PLAN_LENGTHS + k] = if k < 3 { PLAN_NEVER } else { ((6 + (k & 3)) << 32) | (253 + min_u64(k, 258)) } }
+    for k in 0..520u64 { tbl[PLAN_LENGTHS + k] = if k < 3 { PLAN_NEVER } else { ((6 + (k & 3)) << 32) | (253 + std.num.min(k, 258)) } }
     for k in 0..264u64 { tbl[PLAN_DOWN + k] = (4u64 << 32) | 256 }
     let tbl_ref = tbl.clone()
     for pm in [255u64, 256] {
