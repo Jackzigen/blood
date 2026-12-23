@@ -555,7 +555,7 @@ priv fn qt_check_interpolators<R: FrontReads>(mut ctx: R, own_id: blood_core.Def
     }
     draft.open = move kept
 }
-priv fn qt_types_check<R: blood_core.Reads + FrontReads>(mut ctx: R, member: QtHome, names: QtBindings, w: QtClosure, move draft: blood.Draft, move env: blood.Sigs) -> QtCheck fails { blood_core.ReadFault } {
+priv fn qt_types_check<R: blood_core.Reads + FrontReads>(mut ctx: R, member: QtHome, names: QtBindings, w: QtClosure, move draft: blood.Draft, move env: blood.Sigs, coh_env: Option<blood.Sigs>) -> QtCheck fails { blood_core.ReadFault } {
     let own_sig = env.sig_view(member.row.to_u64()).to_owned()
     let subject = env.defs[member.row]
     let own_pkg_id = qt_pkg_id(member.meta, member.name.pkg)
@@ -572,8 +572,12 @@ priv fn qt_types_check<R: blood_core.Reads + FrontReads>(mut ctx: R, member: QtH
             own_sig = move expanded_sig
         }
         if own_sig.node is blood.SigNode.Impl {
-            blood.check.check_impl_coherence(env, own_sig, .Some(blood.DefSubject.Definition { hi: id.hi, lo: id.lo }),
+            let own_subj: Option<blood.DefSubject> = .Some(blood.DefSubject.Definition { hi: id.hi, lo: id.lo })
+            blood.check.check_impl_coherence(env, own_sig, own_subj,
                 own_pkg_id, names.row_pkgs, blood.PackageId.of_root("std"), blood.Site.Whole)?
+            if coh_env is .Some(ce) {
+                blood.check.check_impl_overlap(ce, own_sig, own_subj, blood.Site.Whole)?
+            }
         }
         let own_ns: Option<str> = if names.home != "" { .Some(member.name.ns.clone()) } else { .None }
         let check_meta: Option<blood.PkgMeta> = match member.meta {
@@ -709,6 +713,7 @@ priv fn qt_run_types<R: blood_core.Reads + FrontReads>(mut ctx: R, product: bloo
         .Open { home, draft, law, header_only } => (home, draft, law, header_only)
     }
     let w = qt_types_closure(mut ctx, mut v, home, mut draft, lookup, mut std_rows)?
+    let coh_env: Option<blood.Sigs> = if !header_only { qt_coherence_env(mut ctx, v, home, w, draft.def)? } else { .None }
     let env = SigsView.finish(move v)
     qt_bind_handles(mut env)
     qt_rule_slots(mut env, draft.def)
@@ -717,7 +722,7 @@ priv fn qt_run_types<R: blood_core.Reads + FrontReads>(mut ctx: R, product: bloo
 
     let names = qt_types_bind_env(mut ctx, home, mut env)?
     let was_open = draft.open.len() != 0
-    let result = qt_types_check(mut ctx, home, names, w, move draft, move env)?
+    let result = qt_types_check(mut ctx, home, names, w, move draft, move env, coh_env)?
     match move result {
         .RetryDeclarations => qt_run_types(mut ctx, product, .Declarations, mut std_rows)?
         .Refused(answer) => qt_outputs(move answer, [])
