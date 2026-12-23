@@ -52,6 +52,13 @@ test "aggregate refuses a repeated literal field naming both places" {
     assert expr_accepts("S { a: 1, b: 2 }")
 }
 
+// A run-time repeat length points to Vec.filled.n (#2574).
+test "repeat expression names Vec.filled for a run-time length" {
+    assert parse_refused_saying("fn g() { [0.0; n] }", 15, "[x; len] makes a fixed array whose length must be a literal; for a run-time length, call `std.Vec.filled(n, x)`")?
+    let (t, root) = expr_fixture("[0.0; 3]")?
+    assert match t.exprs[root.index()].kind { SurfaceExprKind.Repeat { len } => len == 3, _ => false }
+}
+
 test "inferred struct literals parse empty, punned, nested, updates, if-conds and newline starts" {
     let (te, re) = expr_fixture(" .{}")?
     assert te.exprs[re.index()].span.lo == 1 && te.exprs[re.index()].span.hi == 4

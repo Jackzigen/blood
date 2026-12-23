@@ -23,6 +23,7 @@ pub fn parse_list_expr(mut c: ParseCursor, mut tree: Surface) -> SurfaceExprId f
         }
         if eat_punct(mut c, Punct.Semi) {
             let at = peek_lo(c)
+            if !(peek_kind(c) is Tok.Number) { fail parse_gap(at, "[x; len] makes a fixed array whose length must be a literal; for a run-time length, call `std.Vec.filled(n, x)`") }
             let len = type_len(mut c)?
             if len == 0 { fail parse_gap(at, "array repeat length must be positive") }
             expect_punct(mut c, Punct.RBracket)?

@@ -36,6 +36,11 @@ test "type parser refuses missing children overflows and unknown forms" {
     assert type_refusal("Vec<T", 5); assert type_refusal("_", 0)
 }
 
+// A run-time array length points to Vec.filled instead of bare "type size" (#2574).
+test "array type length names Vec.filled for a run-time length" {
+    assert parse_refused_saying("struct S { v: [A; n] }", 18, "[T; len] makes a fixed array whose length must be a literal; for a length known only at run time, use `Vec<T>` and `std.Vec.filled(n, x)`")?
+}
+
 /// `dyn Shape` and its legacy `any Shape` spelling read as one head whose child is the trait's
 /// path, so every later stage (imports, rename, owner walks) sees the trait name as a type.
 test "dyn and any heads read a trait path under one node" {
