@@ -74,7 +74,7 @@ test "drive: QueryFault.Io and shared I/O formatters preserve path, OS text, and
     let enospc = std.os.ENOSPC
     let enoent = std.os.ENOENT
 
-    let enospc_fault = blood.query.QueryFault.Io(std.sys.io_of(enospc, ".blood/store-main/k2/objects"))
+    let enospc_fault: blood.query.QueryFault = .Io(std.sys.io_of(enospc, ".blood/store-main/k2/objects"))
     let enospc_text = qv2_query_fault_text(enospc_fault)
     assert enospc_text == "I/O fault: .blood/store-main/k2/objects: No space left on device (ENOSPC, errno $enospc)"
     assert !enospc_text.contains("an I/O fault")

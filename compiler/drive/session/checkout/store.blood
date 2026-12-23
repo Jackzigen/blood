@@ -295,7 +295,7 @@ fn publish_staged_checkout(db: str, mut owner: blood.store_v2.Session, pin: bloo
         std.sys.Fs.make_dir_all(db)?
         lock_staged_checkout(db)?
     } catch {
-        std.sys.IoError { kind, path } => return .Some(blood.drive_core.io_error_text(std.sys.io(kind, path), db))
+        err => return .Some(blood.drive_core.io_error_text(err, db))
     }
     defer std.sys.close_quiet(move lock)
     let lock_path = staged_checkout_lock_path(db)
@@ -320,7 +320,7 @@ fn publish_staged_checkout(db: str, mut owner: blood.store_v2.Session, pin: bloo
         }
         fid
     } catch {
-        std.sys.IoError { kind, path } => return .Some(blood.drive_core.io_error_text(std.sys.io(kind, path), lock_path))
+        err => return .Some(blood.drive_core.io_error_text(err, lock_path))
     }
     let current = try {
         owner.owner().generation.value == 0 && owner.current_on_disk()?
