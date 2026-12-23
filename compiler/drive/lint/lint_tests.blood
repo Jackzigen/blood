@@ -1096,7 +1096,7 @@ test "lint_load_config treats backslash as separator only under Windows flavor" 
     }
 }
 
-test "issue #1821: library package with only Type.main passes check, is not classified as binary by lint, and has no implicit build entry" {
+test "issue #1821: non-pkg package with unfolded Type.main and lowercase companion page.main is not classified as binary by lint" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let quiet = lc_quiet()
         defer { lc_restore(quiet) }
@@ -1104,26 +1104,45 @@ test "issue #1821: library package with only Type.main passes check, is not clas
         defer { std.os.remove_all(dir) ?? () }
         let root = "$dir/ws"
         let db = "$dir/db"
-        let lib_src = "namespace repro;\npub struct Page { pub code: u64 }\npub struct Banner {}\npub struct Card { pub val: u64 }\npub trait HasMain { fn main(c: Self) -> u64; }\nimpl HasMain for Card { fn main(c: Card) -> u64 { c.val } }\npub service Layout { fn main() -> u64; }\npub fn Page.main(p: Page) -> u64 { p.code }\npub fn Banner.main() -> u64 { 7u64 }\npub fn render(p: Page, c: Card) -> u64 { p.main() + Banner.main() + c.main() + HasMain.main(c) }\npub fn use_layout() -> u64 needs { Layout } { Layout.main() }\npub fn lib_export(p: Page, c: Card) -> u64 { render(p, c) }\n"
-        b2b_put(root, "workspace.blood", "Workspace { members: [\"std\", \"pkg/repro\"] }\n")
+        let lib_src = "namespace repro;\npub struct Page { pub code: u64, pub tag: str }\npub struct page { pub code: u64, pub tag: str }\npub struct Banner { pub tag: str }\npub struct Card { pub val: u64, pub tag: str }\npub trait HasMain { fn main(c: Self) -> u64; }\nimpl HasMain for Card { fn main(c: Card) -> u64 { c.val } }\npub service Layout { fn main() -> u64; }\npub fn Page.main(p: Page) -> u64 { p.code }\npub fn page.main(p: page) -> u64 { p.code }\npub fn Banner.main() -> u64 { 7u64 }\npub fn render(p: Page, lp: page, c: Card) -> u64 { p.main() + lp.main() + Banner.main() + c.main() + HasMain.main(c) }\npub fn use_layout() -> u64 needs { Layout } { Layout.main() }\npub fn lib_export(p: Page, lp: page, c: Card) -> u64 { render(p, lp, c) }\n"
+        // Unfolded `(ns: "repro.Unfolded", label: "main")` alongside folded lowercase companion `page.main`.
+        let unfolded_src = "namespace repro.Unfolded;\npub fn main() -> u64 { 9u64 }\n"
+        let tests_src = "namespace repro;\ntest \"calls lib_export\" { let _ = lib_export(Page { code: 1u64, tag: \"a\" }, page { code: 2u64, tag: \"b\" }, Card { val: 3u64, tag: \"c\" }) }\n"
+        b2b_put(root, "workspace.blood", "Workspace { members: [\"std\", \"apps/repro\"] }\n")
         b2b_put(root, "std/package.blood", "Package { name: \"std\", trust: .Std }\n")
         b2b_put(root, "std/lib.blood", "namespace std;\n")
-        b2b_put(root, "pkg/repro/package.blood", "Package { name: \"repro\", src: \".\" }\n")
-        b2b_put(root, "pkg/repro/main.blood", lib_src)
+        b2b_put(root, "apps/repro/package.blood", "Package { name: \"repro\", src: \".\" }\n")
+        b2b_put(root, "apps/repro/main.blood", lib_src)
+        b2b_put(root, "apps/repro/unfolded.blood", unfolded_src)
+        b2b_put(root, "apps/repro/repro_tests.blood", tests_src)
         let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 7, b: 2, c: 9, d: 81 }, "")?
-        // 1. Check succeeds (calling p.main() from ordinary fn render is accepted).
+
+        // Check passes when ordinary functions call Page.main, page.main, Banner.main, trait/service main.
         let ck = b2b_check(root, db, id)
         assert ck.code == 0u8
-        // 2. Lint treats pkg/repro as a library (not a binary), so unwired_export does not fire on lib_export/Page.main/Banner.main.
-        let lint_out = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["pkg/repro"], fix: Option<Apply>.None }), id)
+
+        // Placed under `apps/` (outside `uw_is_library_file`) with `lib_export` in `Wiring.TestOnly`:
+        // neither unfolded `(ns: "repro.Unfolded", label: "main")` nor folded lowercase companion
+        // `(ns: "repro", label: "page.main")` classifies `apps/repro` as binary, so `unwired_export` does not fire.
+        let lint_out = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
         assert lint_out.code == 0u8 && !lint_out.text.contains("unwired_export")
-        // 3. Omitted build entry refuses with missing entry: field instead of mistaking Page.main for a program entry.
+        // Symbol target forces full-graph wiring (`lint_k2_pkg_kinds` + `lint_k2_graph_and_wiring`).
+        let sym_out = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["repro.lib_export"], fix: .None }), id)
+        assert sym_out.code == 0u8 && !sym_out.text.contains("unwired_export")
+
+        // Omitted build entry refuses with missing `entry:` field instead of picking `Type.main`.
         let sys = blood.drive_core.system_disk()
         let cmd = Command.Build { entry: "", out: "" }
-        let resolved = cli_resolve_build_cmd(mut sys, cmd, "$root/pkg/repro")
+        let resolved = cli_resolve_build_cmd(mut sys, cmd, "$root/apps/repro")
         assert match resolved {
-            Result.Ok(_) => false
-            Result.Err(msg) => msg.contains("has no `entry:` field")
+            .Ok(_) => false
+            .Err(msg) => msg.contains("has no `entry:` field")
         }
+
+        // Positive control: adding a real namespace-root `repro.main` DOES classify `apps/repro` as
+        // binary and fires `unwired_export` on test-only `lib_export`, proving the setup above was active.
+        b2b_put(root, "apps/repro/entry.blood", "namespace repro;\npub fn main() -> u64 { 0u64 }\n")
+        let bin_lint = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["apps/repro/main.blood"], fix: .None }), id)
+        assert bin_lint.code == 1u8 && bin_lint.text.contains("unwired_export") && bin_lint.text.contains("lib_export")
     }
 }

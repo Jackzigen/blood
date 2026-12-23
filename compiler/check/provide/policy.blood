@@ -4,12 +4,13 @@ namespace blood.check;
 
 /// Whether a `SigNode` and bound name identify a program-root `main` function: a parameterless,
 /// unexported `Fn` whose bound name satisfies `provide_entry_name` (`main` or `<ns>.main` with an
-/// ASCII-lowercase final namespace segment — never `Type.main`, never file-private).
+/// ASCII-lowercase final namespace segment — never `Type.main`, and never a `vis_private_key`-prefixed
+/// binding name; live K2 visibility is carried separately on the member).
 /// Single source of truth shared by `provide_is_entry` (granting root authority) and
 /// `provide_callee_is_main_root` (blocking calls to a program root).
 priv fn provide_fn_is_entry(node: blood.SigNode, home: str) -> bool {
     match node {
-        blood.SigNode.Fn { params, export_name, .. } => params.len() == 0 && export_name is Option.None && provide_entry_name(home)
+        .Fn { params, export_name, .. } => params.len() == 0 && export_name is .None && provide_entry_name(home)
         _ => false
     }
 }
@@ -24,8 +25,8 @@ priv fn provide_fn_is_entry(node: blood.SigNode, home: str) -> bool {
 /// `main` (`app.Evil.main`) is never a root.
 priv fn provide_is_entry(env: Env) -> bool {
     match env.subject_kind {
-        SubjectKind.Test => env.own.node is blood.SigNode.Test { .. }
-        SubjectKind.TopFn => provide_fn_is_entry(env.own.node, env.home)
+        .Test => env.own.node is .Test { .. }
+        .TopFn => provide_fn_is_entry(env.own.node, env.home)
         _ => false
     }
 }
