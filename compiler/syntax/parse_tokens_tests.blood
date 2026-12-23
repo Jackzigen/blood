@@ -26,7 +26,7 @@ test "token schema gives every spelling one class and consumes it whole" {
         provide { Arena } {
             let bytes: [u8] = std.slice.new<u8>(text.len, 0)
             for j in 0..text.len { bytes[j] = text.byte(j) }
-            let got = token_word_kind(bytes, 0, bytes.len)
+            let got = token_word_kind(bytes, 0, bytes.len())
             if kind is .Punct { .. } {
                 assert got is .Word
             } else {
