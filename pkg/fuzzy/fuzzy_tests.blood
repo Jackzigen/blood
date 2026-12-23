@@ -276,7 +276,7 @@ priv fn assert_terms(label: str, query: str, mode: QueryMode, want: [Term]) need
     }
 }
 
-// ── Independent reference oracles ────────────────────────────────────────────────────────────────
+// ── Reference oracles ────────────────────────────────────────────────────────────────────────────
 
 /// Independent rescore of a returned ASCII byte-position embedding using the named weights.
 priv fn rescore_ascii(needle: [u8], hay: [u8], pos: [u64]) -> i64 {
@@ -500,7 +500,7 @@ priv fn brute_unicode(
     best
 }
 
-/// Independent scalar Gotoh DP over decoded UTF-8 units with byte-based gap penalties.
+/// Scalar Gotoh DP over decoded UTF-8 units with byte-based gap penalties (shares `decode_utf8_unit`, `fold_unit`, boundary helpers, and `unit_base_score`; cross-checked against `brute_unicode`).
 priv fn ref_dp_unicode_units(nu: [DecodedUnit], hu: [DecodedUnit], cf: CaseFold) -> Option<i64> {
     let fold = cf is .Fold
     let n = nu.len()
@@ -616,7 +616,7 @@ priv fn assert_unicode_parity(mut m: Matcher, needle: [u8], hay: [u8], brute_mod
     assert rescored == ov
 }
 
-/// Independent scalar anchor oracle scanning decoded UTF-8 unit boundaries.
+/// Scalar anchor oracle: independently scans decoded UTF-8 unit starts for `Suffix`, `Exact`, and `Boundary` and enforces `Whole`/`Suffix` end alignment, while sharing production `region_match_unicode`, `is_boundary_span`, and `decode_utf8_unit` (`assert_anchor_all` also shares `anchor_hit_score`).
 priv fn ref_anchor_hit(needle: [u8], line: [u8], cf: CaseFold, anchor: Anchor) -> Option<AnchorHit> {
     let fold = cf is .Fold
     if needle.len() == 0 { return .None }
@@ -721,7 +721,7 @@ priv fn ref_rank_lines(mode: CaseMode, query: str, lines: [str], limit: u64, qmo
     out
 }
 
-/// Independent scalar record scanner over `text[pos0..min(stop0, text.len())]`.
+/// Scalar record-splitting oracle over `text[pos0..min(stop0, text.len())]` (independently handles delimiter scanning, CRLF trimming, and `max_hits`; delegates `.Score` to `Matcher.score_only_folded` and `.Exists` to `is_subseq`).
 priv fn ref_scan_records(
     needle: [u8], text: [u8], pos0: u64, stop0: u64, sep: u8,
     fold: CaseFold, goal: MatchGoal, max_hits: u64, mut out: Vec<ScanHit>,
@@ -1585,6 +1585,16 @@ test "warm matcher reuse, needle cache, DP caps, greedy fallback, and scratch st
     assert warm.score_ascii_window(b"\xa9", bad_win.view_of(), 2, 4, .Sensitive, .Exists) is .None
 }
 
+priv struct ZeroAllocProbe {
+    priv a_win_sc: Option<i64>,
+    priv a_win_ex: Option<i64>,
+    priv a_wide_sc: Option<i64>,
+    priv u_sc: Option<i64>,
+    priv sk_ex: Option<i64>,
+    priv sk_miss: Option<i64>,
+    priv sk_cs: Option<i64>,
+}
+
 @budget(max_heap_allocs: 0)
 priv fn zero_alloc_probe(
     mut warm: Matcher,
@@ -1598,16 +1608,16 @@ priv fn zero_alloc_probe(
     sk_buf: [u8],
     q_as: [u8],
     q_ak: [u8],
-) -> bool {
-    let a_win_sc = warm.score_ascii_window(ascii_n, ascii_buf, 0, ascii_end, .Fold, .Score)
-    let a_win_ex = warm.score_ascii_window(ascii_n, ascii_buf, 0, ascii_end, .Fold, .Exists)
-    let a_wide_sc = warm.score_only(ascii_n, ascii_wide)
-    let u_sc = warm.score_only(uni_n, uni_hay)
-    let sk_ex = fresh.score_ascii_window(q_as, sk_buf, 0, 3, .Fold, .Exists)
-    let sk_miss = fresh.score_ascii_window(q_ak, sk_buf, 0, 3, .Fold, .Exists)
-    let sk_cs = fresh.score_ascii_window(q_as, sk_buf, 0, 3, .Sensitive, .Exists)
-    (a_win_sc is .Some(_)) && a_win_ex == .Some(0) && (a_wide_sc is .Some(_))
-        && (u_sc is .Some(_)) && sk_ex == .Some(0) && (sk_miss is .None) && (sk_cs is .None)
+) -> ZeroAllocProbe {
+    ZeroAllocProbe {
+        a_win_sc: warm.score_ascii_window(ascii_n, ascii_buf, 0, ascii_end, .Fold, .Score),
+        a_win_ex: warm.score_ascii_window(ascii_n, ascii_buf, 0, ascii_end, .Fold, .Exists),
+        a_wide_sc: warm.score_only(ascii_n, ascii_wide),
+        u_sc: warm.score_only(uni_n, uni_hay),
+        sk_ex: fresh.score_ascii_window(q_as, sk_buf, 0, 3, .Fold, .Exists),
+        sk_miss: fresh.score_ascii_window(q_ak, sk_buf, 0, 3, .Fold, .Exists),
+        sk_cs: fresh.score_ascii_window(q_as, sk_buf, 0, 3, .Sensitive, .Exists),
+    }
 }
 
 test "warm matcher and unicode exists window perform zero heap allocations" {
@@ -1622,10 +1632,17 @@ test "warm matcher and unicode exists window perform zero heap allocations" {
     assert warm.score_only("abc", ascii_wide) is .Some(_)
     assert warm.score_ascii_window("abc", ascii_buf.view_of(), 0, ascii_win.len(), .Fold, .Score) is .Some(_)
     assert warm.score_only("café_xyz", uni_warm_h) is .Some(_)
-    assert zero_alloc_probe(
+    let probe = zero_alloc_probe(
         mut warm, mut fresh, "abc", ascii_buf.view_of(), ascii_win.len(), ascii_wide,
         "café", "x/CAFÉ_y/café", sk_buf.view_of(), "as", "ak",
     )
+    assert probe.a_win_sc is .Some(_)
+    assert probe.a_win_ex == .Some(0)
+    assert probe.a_wide_sc is .Some(_)
+    assert probe.u_sc is .Some(_)
+    assert probe.sk_ex == .Some(0)
+    assert probe.sk_miss is .None
+    assert probe.sk_cs is .None
     assert fresh.u_nr.len() == 0
 
     let ref_m = Matcher.new(.Smart)
@@ -1735,10 +1752,18 @@ priv fn fnv1a_64(s: str) -> u64 {
     h
 }
 
-priv fn ranges_contain(los: [u64], his: [u64], cp: u64) -> bool {
-    for i in 0..los.len() {
-        if cp < los[i] { return false }
-        if cp <= his[i] { return true }
+@derive(Copy)
+priv struct UcdRange {
+    priv lo: u64,
+    priv hi: u64,
+    priv offset: u64,
+    priv base: u64,
+}
+
+priv fn ranges_contain(ranges: [UcdRange], cp: u64) -> bool {
+    for r in ranges {
+        if cp < r.lo { return false }
+        if cp <= r.hi { return true }
     }
     false
 }
@@ -1752,13 +1777,9 @@ priv fn verify_ucd_table(
 ) -> u64 {
     if s.len() != want_len { return 1 }
     if fnv1a_64(s) != want_fnv { return 2 }
-    let los: Vec<u64> = []
-    let his: Vec<u64> = []
-    let offs: Vec<u64> = []
-    let bases: Vec<u64> = []
+    let ranges: Vec<UcdRange> = []
     let at = 0u64
     let prev = 0u64
-    let prev_hi = 0u64
     let scalars = 0u64
     while at < s.len() {
         let start_off = at
@@ -1791,38 +1812,31 @@ priv fn verify_ucd_table(
         let hi = lo + span
         if lo > hi || hi > 0x10_FFFF { return 7 }
         if lo <= 0xDFFF && hi >= 0xD800 { return 8 }
-        if los.len() > 0 && lo <= prev_hi + 1 { return 9 }
-        los.push(lo)
-        his.push(hi)
-        offs.push(start_off)
-        bases.push(base)
+        if ranges.len() > 0 && lo <= ranges[ranges.len() - 1].hi + 1 { return 9 }
+        ranges.push(UcdRange { lo, hi, offset: start_off, base })
         scalars += hi - lo + 1
-        prev_hi = hi
         prev = hi + 1
     }
-    if los.len() != want_ranges { return 10 }
+    let rv = ranges.view_of()
+    if rv.len() != want_ranges { return 10 }
     if scalars != want_scalars { return 11 }
-    for k in 0..16u64 {
-        let idx = (k * los.len()) / 16
-        if chk_cp[k].to_u64() != bases[idx] || chk_off[k].to_u64() != offs[idx] { return 12 }
+    for k in 0..chk_cp.len() {
+        let idx = (k * rv.len()) / chk_cp.len()
+        if chk_cp[k].to_u64() != rv[idx].base || chk_off[k].to_u64() != rv[idx].offset { return 12 }
     }
-    let lv = los.view_of()
-    let hv = his.view_of()
-    for i in 0..lv.len() {
-        let lo = lv[i]
-        let hi = hv[i]
-        if lo > 0 && fz_ucd_contains(s, chk_cp, chk_off, (lo - 1).to_u32()) { return 13 }
-        if !fz_ucd_contains(s, chk_cp, chk_off, lo.to_u32()) { return 14 }
-        if !fz_ucd_contains(s, chk_cp, chk_off, hi.to_u32()) { return 15 }
-        if hi < 0x10_FFFF && fz_ucd_contains(s, chk_cp, chk_off, (hi + 1).to_u32()) { return 16 }
+    for r in rv {
+        if r.lo > 0 && fz_ucd_contains(s, chk_cp, chk_off, (r.lo - 1).to_u32()) { return 13 }
+        if !fz_ucd_contains(s, chk_cp, chk_off, r.lo.to_u32()) { return 14 }
+        if !fz_ucd_contains(s, chk_cp, chk_off, r.hi.to_u32()) { return 15 }
+        if r.hi < 0x10_FFFF && fz_ucd_contains(s, chk_cp, chk_off, (r.hi + 1).to_u32()) { return 16 }
     }
     for cp in [0u64, 0xD7FF, 0xE000, 0x10_FFFF] {
-        if fz_ucd_contains(s, chk_cp, chk_off, cp.to_u32()) != ranges_contain(lv, hv, cp) { return 17 }
+        if fz_ucd_contains(s, chk_cp, chk_off, cp.to_u32()) != ranges_contain(rv, cp) { return 17 }
     }
-    for k in 0..16u64 {
+    for k in 0..chk_cp.len() {
         let cp = chk_cp[k].to_u64()
-        if fz_ucd_contains(s, chk_cp, chk_off, cp.to_u32()) != ranges_contain(lv, hv, cp) { return 18 }
-        if cp > 0 && fz_ucd_contains(s, chk_cp, chk_off, (cp - 1).to_u32()) != ranges_contain(lv, hv, cp - 1) { return 19 }
+        if fz_ucd_contains(s, chk_cp, chk_off, cp.to_u32()) != ranges_contain(rv, cp) { return 18 }
+        if cp > 0 && fz_ucd_contains(s, chk_cp, chk_off, (cp - 1).to_u32()) != ranges_contain(rv, cp - 1) { return 19 }
     }
     0
 }
@@ -2032,13 +2046,7 @@ test "query tokenizer and parser round-trip and obey UTF-8 boundaries on seeded 
                 at = tok.end
             }
             for j in at..q.len() { assert std.text.is_ascii_space(q.byte(j)) }
-            let batch = parse_terms(q, mode)
-            assert batch.len() == streamed.len()
-            for i in 0..batch.len() {
-                assert term_kind_tag(batch[i].kind) == term_kind_tag(streamed[i].kind)
-                assert batch[i].negate == streamed[i].negate
-                assert batch[i].text == streamed[i].text
-            }
+            assert_terms("streamed", q, mode, streamed.view_of())
         }
 
         // Random continuation, empty, inverted, and out-of-bounds offsets return None.
