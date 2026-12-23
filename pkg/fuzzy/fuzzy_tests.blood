@@ -36,14 +36,14 @@ priv fn repeat_str(count: u64, unit: str, tail: str) -> str {
 }
 
 priv fn repeat_pair(pairs: u64, a: u8, b: u8, flip_at: u64, extra: u8) -> str {
-    let tail: u64 = if extra != 0u8 { 1 } else { 0 }
+    let tail: u64 = if extra != 0 { 1 } else { 0 }
     let cap = pairs * 2 + tail
     let out = std.bytes.Bytes.with_capacity(cap)
     for _ in 0..pairs {
         out.push_byte(a)
         out.push_byte(b)
     }
-    if extra != 0u8 { out.push_byte(extra) }
+    if extra != 0 { out.push_byte(extra) }
     if flip_at < cap { out.set(flip_at, b) }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -101,13 +101,13 @@ priv fn slot_score(needle: [u8], line: [u8], fold: CaseFold, anchor: Anchor) -> 
     m.anchored_score(slot, line, anchor)
 }
 
-priv fn oneshot_span(needle: [u8], line: [u8], fold: bool, anchor: Anchor) -> Option<ByteSpan> {
-    let h = anchor_hit_oneshot(needle, line, fold, anchor, false)?
+priv fn oneshot_span(needle: [u8], line: [u8], fold: CaseFold, anchor: Anchor) -> Option<ByteSpan> {
+    let h = anchor_hit_oneshot(needle, line, fold is .Fold, anchor, false)?
     .Some(ByteSpan { start: h.start, end: h.end })
 }
 
-priv fn oneshot_score(needle: [u8], line: [u8], fold: bool, anchor: Anchor) -> Option<i64> {
-    let h = anchor_hit_oneshot(needle, line, fold, anchor, true)?
+priv fn oneshot_score(needle: [u8], line: [u8], fold: CaseFold, anchor: Anchor) -> Option<i64> {
+    let h = anchor_hit_oneshot(needle, line, fold is .Fold, anchor, true)?
     .Some(anchor_hit_score(line, h, needle.len()))
 }
 
@@ -138,12 +138,12 @@ priv fn order(query: str, lines: [str]) -> Vec<u64> {
 
 priv fn term_kind_tag(k: TermKind) -> u8 {
     match k {
-        .Fuzzy => 0u8,
-        .Exact => 1u8,
-        .Boundary => 2u8,
-        .Prefix => 3u8,
-        .Suffix => 4u8,
-        .Whole => 5u8,
+        .Fuzzy => 0,
+        .Exact => 1,
+        .Boundary => 2,
+        .Prefix => 3,
+        .Suffix => 4,
+        .Whole => 5,
     }
 }
 
@@ -211,7 +211,8 @@ priv fn rescore_ascii(needle: [u8], hay: [u8], pos: [u64]) -> i64 {
 }
 
 /// Exhaustive recursive oracle returning the true maximum ASCII embedding score for small inputs.
-priv fn brute_ascii(needle: [u8], hay: [u8], fold: bool, ni: u64, start: u64, prev: u64, acc: i64) -> Option<i64> {
+priv fn brute_ascii(needle: [u8], hay: [u8], cf: CaseFold, ni: u64, start: u64, prev: u64, acc: i64) -> Option<i64> {
+    let fold = cf is .Fold
     if ni == needle.len() { return .Some(acc) }
     let rem = needle.len() - ni
     if start + rem > hay.len() { return .None }
@@ -231,7 +232,7 @@ priv fn brute_ascii(needle: [u8], hay: [u8], fold: bool, ni: u64, start: u64, pr
                     step += boundary_bonus(hay, j) - (PENALTY_GAP_START + PENALTY_GAP_EXT * (gap - 1).to_i64())
                 }
             }
-            if brute_ascii(needle, hay, fold, ni + 1, j + 1, j, acc + step) is .Some(cand) {
+            if brute_ascii(needle, hay, cf, ni + 1, j + 1, j, acc + step) is .Some(cand) {
                 best = match best {
                     .None => .Some(cand),
                     .Some(cur) => .Some(std.num.max(cand, cur)),
@@ -325,7 +326,7 @@ priv fn assert_ascii_parity(mut m: Matcher, needle: [u8], hay: [u8], check: Pari
         assert m.score_ascii_window(needle, wbuf.view_of(), 2, end, cf, .Exists) == want_ex
     }
     match (so, mi) {
-        (.None, .None) => assert into == [999u64],
+        (.None, .None) => assert into == [999],
         (.Some(sv), .Some(hit)) => {
             assert hit.score == sv
             assert hit.positions.len() == needle.len()
@@ -503,7 +504,7 @@ priv fn assert_unicode_parity(mut m: Matcher, needle: [u8], hay: [u8], brute_mod
     }
     let .Some(ov) = oracle else {
         assert mi is .None
-        assert into == [999u64]
+        assert into == [999]
         return
     }
     let .Some(hit) = mi else {
@@ -551,7 +552,8 @@ priv fn assert_unicode_parity(mut m: Matcher, needle: [u8], hay: [u8], brute_mod
 }
 
 /// Independent scalar anchor oracle scanning decoded UTF-8 unit boundaries.
-priv fn ref_anchor_hit(needle: [u8], line: [u8], fold: bool, anchor: Anchor) -> Option<AnchorHit> {
+priv fn ref_anchor_hit(needle: [u8], line: [u8], cf: CaseFold, anchor: Anchor) -> Option<AnchorHit> {
+    let fold = cf is .Fold
     if needle.len() == 0 { return .None }
     match anchor {
         .Prefix => region_match_unicode(needle, line, 0, fold),
@@ -578,15 +580,14 @@ priv fn ref_anchor_hit(needle: [u8], line: [u8], fold: bool, anchor: Anchor) -> 
 }
 
 priv fn assert_anchor_all(mut m: Matcher, needle: [u8], line: [u8], fold: CaseFold, anchor: Anchor) needs { std.r#test.Asserts } {
-    let f = fold is .Fold
-    let want = ref_anchor_hit(needle, line, f, anchor)
+    let want = ref_anchor_hit(needle, line, fold, anchor)
     let want_sp: Option<ByteSpan> = match want { .Some(h) => .Some(ByteSpan { start: h.start, end: h.end }), .None => .None }
     let want_sc: Option<i64> = match want { .Some(h) => .Some(anchor_hit_score(line, h, needle.len())), .None => .None }
     let slot = AnchorSlot.new(needle, fold)
     assert m.anchored_span(slot, line, anchor) == want_sp
     assert m.anchored_score(slot, line, anchor) == want_sc
-    assert oneshot_span(needle, line, f, anchor) == want_sp
-    assert oneshot_score(needle, line, f, anchor) == want_sc
+    assert oneshot_span(needle, line, fold, anchor) == want_sp
+    assert oneshot_score(needle, line, fold, anchor) == want_sc
 }
 
 /// Plain filter-score-insertion-sort model of `Matcher.rank_lines`.
@@ -599,7 +600,6 @@ priv fn ref_rank_lines(mode: CaseMode, query: str, lines: [str], limit: u64, qmo
         for ti in 0..terms.len() {
             let tm = terms[ti]
             let cf = fold_of(mode, tm.text)
-            let fold = cf is .Fold
             let hit: Option<i64> = match tm.kind {
                 .Fuzzy => if tm.negate {
                     if is_subseq(tm.text, lines[i], cf) { .Some(0) } else { .None }
@@ -614,7 +614,7 @@ priv fn ref_rank_lines(mode: CaseMode, query: str, lines: [str], limit: u64, qmo
                         .Suffix => .Suffix,
                         _ => .Whole,
                     }
-                    match ref_anchor_hit(tm.text, lines[i], fold, anc) {
+                    match ref_anchor_hit(tm.text, lines[i], cf, anc) {
                         .Some(h) => .Some(anchor_hit_score(lines[i], h, tm.text.len())),
                         .None => .None,
                     }
@@ -679,7 +679,7 @@ priv fn ref_scan_records(
             .Exists => if is_subseq(needle, line, fold) { .Some(0) } else { .None },
         }
         if sc is .Some(score) {
-            out.push(ScanHit { start: pos, len_cr: ((end - pos) << 1u64) | (if has_cr { 1 } else { 0 }), score })
+            out.push(ScanHit { start: pos, len_cr: ((end - pos) << 1) | (if has_cr { 1 } else { 0 }), score })
             if max_hits > 0 && out.len() >= max_hits { return next }
         }
         pos = next
@@ -750,14 +750,6 @@ priv const SCORE_PINS: [ScorePin; 23] = [
 ]
 
 test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widths" (seed: u64) {
-    // Pin i16 DP sentinel bounds against MAX_DP_HAYSTACK and MAX_DP_NEEDLE.
-    assert MAX_DP_HAYSTACK < 65536
-    let max_score = SCORE_MATCH + BONUS_FIRST + (MAX_DP_NEEDLE - 1).to_i64() * (SCORE_MATCH + BONUS_CONSECUTIVE)
-    let min_score = -(PENALTY_GAP_START + PENALTY_GAP_EXT * MAX_DP_HAYSTACK.to_i64()) - MAX_DP_NEEDLE.to_i64() * PENALTY_CASE
-    assert max_score <= 32767
-    assert min_score >= REACH_CUT_I16.to_i64()
-    assert UNREACH_I16.to_i64() + (MAX_DP_NEEDLE.to_i64() - 1) * (SCORE_MATCH + BONUS_CONSECUTIVE) < REACH_CUT_I16.to_i64()
-
     let t = std.tape.fresh(seed)
     let ms = Matcher.new(.Smart)
     let mc = Matcher.new(.Sensitive)
@@ -773,8 +765,8 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
         for _ in 0..hl { hb.push(small_alpha.byte(t.pick(small_alpha.len()))) }
         for _ in 0..nl { nb.push(small_alpha.byte(t.pick(small_alpha.len()))) }
         if hl <= 10 && nl <= 4 {
-            assert ref_dp_ascii(nb.view_of(), hb.view_of(), .Sensitive) == brute_ascii(nb.view_of(), hb.view_of(), false, 0, 0, 0, 0)
-            assert ref_dp_ascii(nb.view_of(), hb.view_of(), .Fold) == brute_ascii(nb.view_of(), hb.view_of(), true, 0, 0, 0, 0)
+            assert ref_dp_ascii(nb.view_of(), hb.view_of(), .Sensitive) == brute_ascii(nb.view_of(), hb.view_of(), .Sensitive, 0, 0, 0, 0)
+            assert ref_dp_ascii(nb.view_of(), hb.view_of(), .Fold) == brute_ascii(nb.view_of(), hb.view_of(), .Fold, 0, 0, 0, 0)
         }
         assert_ascii_parity(mut ms, nb.view_of(), hb.view_of(), .Exact)
         assert_ascii_parity(mut mc, nb.view_of(), hb.view_of(), .Exact)
@@ -790,7 +782,7 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
         let alpha = alphas[t.pick(3)]
         let hb = Vec.with_capacity<u8>(w)
         for _ in 0..w { hb.push(alpha.byte(t.pick(alpha.len()))) }
-        let nl = 1 + t.pick(std.num.min(8u64, w))
+        let nl = 1 + t.pick(std.num.min(8, w))
         let nb = Vec.with_capacity<u8>(nl)
         if t.pick(5) != 0 {
             let pos = 0u64
@@ -801,7 +793,7 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
                 let max_step = (w - pos - rem) / rem + 1
                 let p = if k == nl - 1 && hit_tail { w - 1 } else { pos + t.pick(max_step) }
                 let ch = hb[p]
-                if flip && is_lower(ch | 32u8) { ch = ch ^ 32u8 }
+                if flip && is_lower(ch | 32) { ch = ch ^ 32 }
                 nb.push(ch)
                 pos = p + 1
             }
@@ -844,7 +836,11 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
             let want = ms.score_only(qs, hs)
             let ranked = ms.rank_lines(qs, one, 0, .Fuzzy)
             match want {
-                .Some(ws) => assert ranked.len() == 1 && ranked[0].index == 0 && ranked[0].score == ws,
+                .Some(ws) => {
+                    assert ranked.len() == 1
+                    assert ranked[0].index == 0
+                    assert ranked[0].score == ws
+                },
                 .None => assert ranked.len() == 0,
             }
         }
@@ -852,6 +848,14 @@ test "ascii scoring matches exhaustive and DP oracles across modes and SIMD widt
 }
 
 test "scoring order, exact baselines, negative scores, and into/from entry points hold" {
+    // Pin i16 DP sentinel bounds against MAX_DP_HAYSTACK and MAX_DP_NEEDLE.
+    assert MAX_DP_HAYSTACK < 65536
+    let max_score = SCORE_MATCH + BONUS_FIRST + (MAX_DP_NEEDLE - 1).to_i64() * (SCORE_MATCH + BONUS_CONSECUTIVE)
+    let min_score = -(PENALTY_GAP_START + PENALTY_GAP_EXT * MAX_DP_HAYSTACK.to_i64()) - MAX_DP_NEEDLE.to_i64() * PENALTY_CASE
+    assert max_score <= 32767
+    assert min_score >= REACH_CUT_I16.to_i64()
+    assert UNREACH_I16.to_i64() + (MAX_DP_NEEDLE.to_i64() - 1) * (SCORE_MATCH + BONUS_CONSECUTIVE) < REACH_CUT_I16.to_i64()
+
     for r in SCORE_ORDERS {
         let m = Matcher.new(r.mode)
         let a = m.score_only(r.needle, r.better)
@@ -860,7 +864,7 @@ test "scoring order, exact baselines, negative scores, and into/from entry point
     }
     assert order("abc", ["aBc", "a/b/c", "a-b-c", "abc"])[0] == 3
     assert order("foobar", ["f_o_o_b_a_r", "foo_bar_baz", "fooBar", "foobar"])[0] == 3
-    assert order("abc", ["aXXXXXXXXbXXXXXXXXc", "xabc", "/abc", "abc"]) == [3u64, 2, 1, 0]
+    assert order("abc", ["aXXXXXXXXbXXXXXXXXc", "xabc", "/abc", "abc"]) == [3, 2, 1, 0]
     assert score_of("foo", "FOO") is .Some(_)
     let m_ci = Matcher.new(.Insensitive)
     assert m_ci.score_only("Foo", "foo") is .Some(_)
@@ -874,12 +878,12 @@ test "scoring order, exact baselines, negative scores, and into/from entry point
     assert order("dd", ["index.ts", "code.txt"]).len() == 0
 
     // Optimal embeddings (not leftmost) and multi-byte UTF-8 positions.
-    assert match_of("ab", "aXbXY/ab") is .Some(h) && h.positions == [6u64, 7]
-    assert match_of("abc", "a_b_c xabc") is .Some(h) && h.score == 74 && h.positions == [0u64, 2, 4]
+    assert match_of("ab", "aXbXY/ab") is .Some(h) && h.positions == [6, 7]
+    assert match_of("abc", "a_b_c xabc") is .Some(h) && h.score == 74 && h.positions == [0, 2, 4]
     assert match_of("fzy", "src/fuzzy/fuzzy.blood") is .Some(h) && h.positions.len() == 3
     let cafe = "café"
     assert cafe.len() == 5
-    assert match_of("é", cafe) is .Some(h) && h.positions == [3u64, 4]
+    assert match_of("é", cafe) is .Some(h) && h.positions == [3, 4]
 
     // Smart case on 16..64-byte SIMD haystacks plus Unicode smart case.
     let mixed: [str; 3] = [
@@ -960,11 +964,11 @@ test "scoring order, exact baselines, negative scores, and into/from entry point
     // match_indices_folded_into appends without clearing, clears m.found on n=0, and leaves misses untouched.
     let out: Vec<u64> = []
     assert ms.match_indices_folded_into("abc", "a_b_c", .Fold, mut out) is .Some(_)
-    assert out == [0u64, 2, 4]
+    assert out == [0, 2, 4]
     out.clear()
     out.push(999)
     assert ms.match_indices_folded_into("", "anything", .Fold, mut out) == .Some(0)
-    assert out == [999u64]
+    assert out == [999]
     assert ms.found.len() == 0
     for pad in [0u64, 18, 36, 70] {
         let h1 = if pad == 0 { "xx/a_a" } else { repeat_str(pad, "x", "/a_a") }
@@ -972,20 +976,20 @@ test "scoring order, exact baselines, negative scores, and into/from entry point
         out.clear()
         out.push(777)
         assert ms.match_indices_folded_into("a", h1, .Fold, mut out) == .Some(26)
-        assert out == [777u64, want_p]
+        assert out == [777, want_p]
     }
     for pad in [16u64, 36, 68] {
         let h3 = repeat_str(pad, "x", "a_b_c")
         out.clear()
         out.push(555)
         assert ms.match_indices_folded_into("abc", h3, .Fold, mut out) == ms.score_only_folded("abc", h3, .Fold)
-        assert out == [555u64, pad, pad + 2, pad + 4]
+        assert out == [555, pad, pad + 2, pad + 4]
     }
     out.clear()
     out.push(444)
     assert ms.match_indices_folded_into("zzz", repeat_str(36, "x", "a_b_c"), .Fold, mut out) is .None
     assert ms.match_indices_folded_into("zzz", repeat_str(68, "x", "a_b_c"), .Fold, mut out) is .None
-    assert out == [444u64]
+    assert out == [444]
 
     // 16..=128-byte trace path reuse with base0 >= BONUS_PATH matches fresh Matcher.
     let trace_hays: [str; 8] = [
@@ -1020,7 +1024,7 @@ test "scoring order, exact baselines, negative scores, and into/from entry point
 
 // ── 2. Unicode scoring, folding, malformed UTF-8, and s/k guards ─────────────────────────────────
 
-test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle" (seed: u64) {
+test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle on seeded inputs" (seed: u64) {
     let t = std.tape.fresh(seed)
     let ms = Matcher.new(.Smart)
     let mc = Matcher.new(.Sensitive)
@@ -1043,7 +1047,7 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
         }
         let nl_units = 0u64
         if t.pick(5) != 0 && hl >= 2 {
-            nl_units = 2 + t.pick(std.num.min(4u64, hl) - 1)
+            nl_units = 2 + t.pick(std.num.min(4, hl) - 1)
             let pos = 0u64
             for k in 0..nl_units {
                 let rem = nl_units - k
@@ -1078,6 +1082,12 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
         assert_unicode_parity(mut ms, nb.view_of(), hb.view_of(), if brute { .WithBrute } else { .OracleOnly })
         assert_unicode_parity(mut mc, nb.view_of(), hb.view_of(), if brute { .WithBrute } else { .OracleOnly })
     }
+}
+
+test "unicode scoring pins multi-script, cross-width, reverse-fold, and malformed UTF-8 cases" {
+    let ms = Matcher.new(.Smart)
+    let mc = Matcher.new(.Sensitive)
+    let mi = Matcher.new(.Insensitive)
 
     // Pinned multi-script, cross-width, reverse-fold, and mixed-case pairs.
     let pairs: [(str, str); 18] = [
@@ -1092,8 +1102,8 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
         assert_unicode_parity(mut ms, c.0, c.1, .WithBrute)
         assert_unicode_parity(mut mc, c.0, c.1, .WithBrute)
     }
-    assert mi.match_indices("éa", "É日A") is .Some(h) && h.score == 69 && h.positions == [0u64, 1, 5]
-    assert mi.match_indices("ßx", "ẞ日X") is .Some(h) && h.score == 69 && h.positions == [0u64, 1, 2, 6]
+    assert mi.match_indices("éa", "É日A") is .Some(h) && h.score == 69 && h.positions == [0, 1, 5]
+    assert mi.match_indices("ßx", "ẞ日X") is .Some(h) && h.score == 69 && h.positions == [0, 1, 2, 6]
 
     // Smart-case folding across scripts, uppercase-only U+03D2, and exact-case preference.
     assert ms.score_only("café", "CAFÉ") is .Some(_)
@@ -1109,13 +1119,13 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
     assert ms.score_only("\u{03D2}a", "\u{03D2}a") is .Some(_)
     assert ms.score_only("\u{03D2}a", "\u{03D2}A") is .None
     assert ms.score_only("ß", "ẞ") is .Some(_)
-    assert order("café", ["CAFÉ", "Café", "café"]) == [2u64, 1, 0]
-    assert order("'café", ["CAFÉ", "Café", "café"]) == [2u64, 1, 0]
-    assert order("'foo", ["FOO", "Foo", "foo"]) == [2u64, 1, 0]
-    assert order("^foo", ["FOObar", "Foobar", "foobar"]) == [2u64, 1, 0]
+    assert order("café", ["CAFÉ", "Café", "café"]) == [2, 1, 0]
+    assert order("'café", ["CAFÉ", "Café", "café"]) == [2, 1, 0]
+    assert order("'foo", ["FOO", "Foo", "foo"]) == [2, 1, 0]
+    assert order("^foo", ["FOObar", "Foobar", "foobar"]) == [2, 1, 0]
 
     // Width-changing folds (U+212A <-> k, U+017F <-> s) and lazy ASCII check on 32-byte haystacks.
-    assert ms.match_indices("k", "10\u{212a}!") is .Some(kh) && kh.positions == [2u64, 3, 4] && ms.score_only("k", "10\u{212a}!") == .Some(kh.score)
+    assert ms.match_indices("k", "10\u{212a}!") is .Some(kh) && kh.positions == [2, 3, 4] && ms.score_only("k", "10\u{212a}!") == .Some(kh.score)
     assert mi.score_only("\u{212a}elvin", "kelvin") is .Some(_)
     assert ms.score_only("small", "\u{017f}mall") is .Some(_)
     let u32 = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{212a}"
@@ -1134,7 +1144,7 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
     assert ms.score_only_folded("é", "É", .Fold) == ms.score_only("é", "É")
     let k_pos: Vec<u64> = []
     assert ms.match_indices_folded_into("k", "10\u{212a}!", .Fold, mut k_pos) is .Some(_)
-    assert k_pos == [2u64, 3, 4]
+    assert k_pos == [2, 3, 4]
 
     // Cross-scalar isolation and Unicode camelCase bonus after non-ASCII lowercase.
     assert ms.score_only("é", "à©") is .None
@@ -1144,9 +1154,9 @@ test "unicode scoring, case folding, and malformed UTF-8 match the scalar oracle
     assert ms.score_only("B", "ßB") == .Some(25)
     assert ms.score_only("B", "éB") == .Some(25)
     assert ms.score_only("B", "1B") == .Some(16)
-    assert ms.match_indices("B", "éB") is .Some(h) && h.score == 25 && h.positions == [2u64]
+    assert ms.match_indices("B", "éB") is .Some(h) && h.score == 25 && h.positions == [2]
     assert mi.score_only("b", "éB") == .Some(24)
-    assert ms.match_indices("B", "1B_xéB") is .Some(h) && h.score == 25 && h.positions == [6u64]
+    assert ms.match_indices("B", "1B_xéB") is .Some(h) && h.score == 25 && h.positions == [6]
     assert ms.score_only("Bar", "éBar") is .Some(a) && ms.score_only("Bar", "1Bar") is .Some(b) && a == b + 9
     assert ms.score_only("aB", "a_xéB") is .Some(dc) && ms.score_only("aB", "a_xÉB") is .Some(du) && ms.score_only("aB", "a_x1B") is .Some(dd) && dc == du + 9 && dc > dd
     assert ms.score_only("B", "ÉB") == .Some(16)
@@ -1306,13 +1316,13 @@ test "warm matcher reuse, needle cache, DP caps, greedy fallback, and scratch st
     assert_ascii_parity(mut mc, "abc", h4097.view_of(), .Internal)
     assert mc.match_indices("abc", h4096.view_of()) is .Some(dh)
         && mc.match_indices("abc", h4097.view_of()) is .Some(gh)
-        && dh.positions == [2001u64, 2002, 2003] && dh.score > gh.score
+        && dh.positions == [2001, 2002, 2003] && dh.score > gh.score
 
     // Long lines (> 4096 B): tight window stays exact DP; wide window picks early exact hit.
     let tight = repeat_bytes(5000, b"z", b"aXbXY/ab")
     for _ in 0..5000u64 { tight.push_byte('z') }
     assert warm.match_indices("ab", tight.view_of()) is .Some(th)
-        && th.positions == [5006u64, 5007] && warm.score_only("ab", tight.view_of()) == .Some(th.score)
+        && th.positions == [5006, 5007] && warm.score_only("ab", tight.view_of()) == .Some(th.score)
     let wide = std.bytes.Bytes.with_capacity(16_000)
     wide.push_str("needle")
     for _ in 0..8000u64 { wide.push_byte('x') }
@@ -1321,7 +1331,7 @@ test "warm matcher reuse, needle cache, DP caps, greedy fallback, and scratch st
         for _ in 0..200u64 { wide.push_byte('x') }
     }
     assert warm.match_indices("needle", wide.view_of()) is .Some(wh)
-        && wh.positions == [0u64, 1, 2, 3, 4, 5] && wh.score == 172
+        && wh.positions == [0, 1, 2, 3, 4, 5] && wh.score == 172
         && warm.score_only("needle", wide.view_of()) == .Some(172)
     let over_ab = "a${repeat_str(5000, "x", "/ab")}${repeat_str(5000, "x", "ab")}"
     assert warm.score_only("ab", over_ab) is .Some(bs) && warm.match_indices("ab", over_ab) is .Some(bm) && bs == bm.score
@@ -1374,11 +1384,11 @@ test "warm matcher reuse, needle cache, DP caps, greedy fallback, and scratch st
     let mg_s = Matcher.new(.Smart)
     let mg_i = Matcher.new(.Insensitive)
     let early = "éa${repeat_str(4100, "x", "a")}"
-    assert mg_s.match_indices("éa", early) is .Some(eh) && eh.score == 88 && eh.positions == [0u64, 1, 2]
+    assert mg_s.match_indices("éa", early) is .Some(eh) && eh.score == 88 && eh.positions == [0, 1, 2]
     assert mg_s.score_only("éa", early) == .Some(88)
     assert mg_s.u_hr.len() == 0
     let late = "é${repeat_str(2000, "x", "a")}${repeat_str(2100, "x", "/ÉA")}"
-    assert mg_i.match_indices("éa", late) is .Some(lh) && lh.score == 80 && lh.positions == [4104u64, 4105, 4106]
+    assert mg_i.match_indices("éa", late) is .Some(lh) && lh.score == 80 && lh.positions == [4104, 4105, 4106]
     assert mg_i.score_only("éa", late) == .Some(80)
     assert mg_i.u_hr.len() == 0
 
@@ -1534,8 +1544,8 @@ priv const ALNUM_NO: [u32; 18] = [
 ]
 
 test "delimiter bonus, PREV_BON table, CaseFold, QueryMode, and bad UTF-8 decode match spec" {
-    for p in 0u8..128u8 {
-        for c in 0u8..128u8 {
+    for p in 0u8..128 {
+        for c in 0u8..128 {
             let want: i64 = if p == '/' || p == '\\' {
                 BONUS_PATH
             } else if is_delim(p) {
@@ -1575,7 +1585,7 @@ priv fn is_vdigit_byte(b: u8) -> bool {
 priv fn fnv1a_64(s: str) -> u64 {
     let h = 0xcbf29ce484222325u64
     for i in 0..s.len() {
-        h = (h ^ s.byte(i).to_u64()) * 0x100000001b3u64
+        h = (h ^ s.byte(i).to_u64()) * 0x100000001b3
     }
     h
 }
@@ -1616,7 +1626,7 @@ priv fn verify_ucd_table(
             if !is_vdigit_byte(b) { return 4 }
             let raw = fz_vdigit(b)
             at += 1
-            gap = gap | ((raw >> 1u64) << shg)
+            gap = gap | ((raw >> 1) << shg)
             if (raw & 1) == 0 { break }
             shg += 5
         }
@@ -1628,7 +1638,7 @@ priv fn verify_ucd_table(
             if !is_vdigit_byte(b) { return 6 }
             let raw = fz_vdigit(b)
             at += 1
-            span = span | ((raw >> 1u64) << shs)
+            span = span | ((raw >> 1) << shs)
             if (raw & 1) == 0 { break }
             shs += 5
         }
@@ -1682,16 +1692,16 @@ test "non_ascii_folds covers every scalar with a distinct simple-fold partner" {
     assert !non_ascii_folds(b"abc", 3)
     assert !non_ascii_folds(b"abc", 99)
     assert !non_ascii_folds(b"a", 0)
-    let fold_target = std.buf.filled<u8>(0x11_0000, 0u8)
-    for cp in 0u32..0x11_0000u32 {
+    let fold_target = std.buf.filled<u8>(0x11_0000, 0)
+    for cp in 0u32..0x11_0000 {
         if cp >= 0xD800 && cp <= 0xDFFF { continue }
         let fc = std.text.fold_char(std.text.Char(cp))
-        if fc != cp { fold_target.set(fc.to_u64(), 1u8) }
+        if fc != cp { fold_target.set(fc.to_u64(), 1) }
     }
     let buf4 = std.bytes.Bytes.with_capacity(4)
     let bad = 0u64
     let checked = 0u64
-    for cp in 128u32..0x11_0000u32 {
+    for cp in 128u32..0x11_0000 {
         if cp >= 0xD800 && cp <= 0xDFFF { continue }
         let c = std.text.Char(cp)
         let fc = std.text.fold_char(c)
@@ -1718,13 +1728,13 @@ test "non_ascii_folds covers every scalar with a distinct simple-fold partner" {
 
 test "UCD 18.0.0 lowercase, uppercase, and alnum tables match checkpoints, hashes, and std" {
     assert std.text.unicode_version() == "18.0.0"
-    assert verify_ucd_table(FZ_UCD_LOWERCASE, FZ_UCD_LOWER_CHK_CP, FZ_UCD_LOWER_CHK_OFF, 1460, 696, 2740, 0x407a1527ced825cau64) == 0
-    assert verify_ucd_table(FZ_UCD_UPPERCASE, FZ_UCD_UPPER_CHK_CP, FZ_UCD_UPPER_CHK_OFF, 1415, 678, 2026, 0x02c210b3162cad67u64) == 0
-    assert verify_ucd_table(FZ_UCD_ALNUM, FZ_UCD_ALNUM_CHK_CP, FZ_UCD_ALNUM_CHK_OFF, 1883, 789, 160419, 0xd897523aeb873629u64) == 0
+    assert verify_ucd_table(FZ_UCD_LOWERCASE, FZ_UCD_LOWER_CHK_CP, FZ_UCD_LOWER_CHK_OFF, 1460, 696, 2740, 0x407a1527ced825ca) == 0
+    assert verify_ucd_table(FZ_UCD_UPPERCASE, FZ_UCD_UPPER_CHK_CP, FZ_UCD_UPPER_CHK_OFF, 1415, 678, 2026, 0x02c210b3162cad67) == 0
+    assert verify_ucd_table(FZ_UCD_ALNUM, FZ_UCD_ALNUM_CHK_CP, FZ_UCD_ALNUM_CHK_OFF, 1883, 789, 160419, 0xd897523aeb873629) == 0
 
     let bad_lo = 0u64
     let bad_hi = 0u64
-    for cp in 0u32..0x11_0000u32 {
+    for cp in 0u32..0x11_0000 {
         if cp >= 0xD800 && cp <= 0xDFFF { continue }
         let c = std.text.Char(cp)
         let lc = std.text.lower_char(c)
@@ -1734,11 +1744,11 @@ test "UCD 18.0.0 lowercase, uppercase, and alnum tables match checkpoints, hashe
     }
     assert bad_lo == 0
     assert bad_hi == 0
-    assert !is_lower_unit(0x0295u32)
-    assert !is_upper_unit(0x0295u32)
-    assert is_lower_unit(0x1DF1Fu32)
-    assert !is_upper_unit(0x1DF1Fu32)
-    assert !is_upper_unit(0x1F88u32)
+    assert !is_lower_unit(0x0295)
+    assert !is_upper_unit(0x0295)
+    assert is_lower_unit(0x1DF1F)
+    assert !is_upper_unit(0x1DF1F)
+    assert !is_upper_unit(0x1F88)
     let sm = Matcher.new(.Smart)
     assert sm.score_only("\u{16EA0}", "\u{16EBB}") is .None
     assert sm.score_only("\u{A7CE}", "\u{A7CF}") is .None
@@ -1842,7 +1852,7 @@ priv const TERMS_ESC_MISC: [TermPin; 11] = [
     TermPin { kind: .Fuzzy, neg: false, text: "café bar" },
 ]
 
-test "query tokenizer and parser obey UTF-8 boundaries, round-trip, and fzf 0.75.0 syntax" (seed: u64) {
+test "query tokenizer and parser round-trip and obey UTF-8 boundaries on seeded inputs" (seed: u64) {
     let t = std.tape.fresh(seed)
     let raw_syms: [str; 14] = ["a", "b", "!", "^", "'", "$", "\\", " ", "\t", "\n", "|", "é", "€", "🦀"]
     let safe_syms: [str; 9] = ["a", "b", "0", "_", " ", "\\", "é", "€", "🦀"]
@@ -1855,7 +1865,7 @@ test "query tokenizer and parser obey UTF-8 boundaries, round-trip, and fzf 0.75
         let q = std.text.from_utf8_lossy(qb.view_of())
 
         // Tokenization invariants and agreement with parse_terms.
-        for mode in [QueryMode.Fuzzy, QueryMode.Exact] {
+        for mode in [QueryMode.Fuzzy, .Exact] {
             let at = 0u64
             let streamed: Vec<Term> = []
             while next_query_token(q, at) is .Some(tok) {
@@ -1881,7 +1891,8 @@ test "query tokenizer and parser obey UTF-8 boundaries, round-trip, and fzf 0.75
             assert batch.len() == streamed.len()
             for i in 0..batch.len() {
                 assert term_kind_tag(batch[i].kind) == term_kind_tag(streamed[i].kind)
-                    && batch[i].negate == streamed[i].negate && batch[i].text == streamed[i].text
+                assert batch[i].negate == streamed[i].negate
+                assert batch[i].text == streamed[i].text
             }
         }
 
@@ -1955,11 +1966,13 @@ test "query tokenizer and parser obey UTF-8 boundaries, round-trip, and fzf 0.75
         assert parsed.len() == want_terms.len()
         for i in 0..parsed.len() {
             assert term_kind_tag(parsed[i].kind) == term_kind_tag(want_terms[i].kind)
-                && parsed[i].negate == want_terms[i].negate
+            assert parsed[i].negate == want_terms[i].negate
             std.r#test.assert_eq_str("rt[${i}]", parsed[i].text, want_terms[i].text)
         }
     }
+}
 
+test "query tokenizer and parser pin fzf 0.75.0 syntax tables and escaping" {
     // Pinned scanner/parser tables and end-to-end ordering checks.
     for p in TOKEN_PINS {
         std.r#test.assert_msg(next_query_token(p.query, p.at) == p.want, "tok ${p.query}@${p.at}")
@@ -2022,47 +2035,47 @@ test "query tokenizer and parser obey UTF-8 boundaries, round-trip, and fzf 0.75
     ])
 
     let dollar_lines: [str; 2] = ["foo", "foo$"]
-    assert order("'foo$", dollar_lines) == [0u64, 1]
-    assert order("'$", dollar_lines) == [0u64, 1]
-    assert order("!'$", dollar_lines) == [0u64, 1]
-    assert order("$", dollar_lines) == [1u64]
-    assert order("!$", dollar_lines) == [0u64]
+    assert order("'foo$", dollar_lines) == [0, 1]
+    assert order("'$", dollar_lines) == [0, 1]
+    assert order("!'$", dollar_lines) == [0, 1]
+    assert order("$", dollar_lines) == [1]
+    assert order("!$", dollar_lines) == [0]
     let inv_lines: [str; 3] = ["f_o_o", "foo", "bar"]
-    assert order("!foo", inv_lines) == [2u64, 0]
-    assert order("!'foo", inv_lines) == [2u64]
+    assert order("!foo", inv_lines) == [2, 0]
+    assert order("!'foo", inv_lines) == [2]
     let ex_lines: [str; 3] = ["foo", "f_o_o", "bar"]
-    assert order_mode("foo", ex_lines, .Exact) == [0u64]
-    assert order_mode("'foo", ex_lines, .Exact) == [0u64, 1]
+    assert order_mode("foo", ex_lines, .Exact) == [0]
+    assert order_mode("'foo", ex_lines, .Exact) == [0, 1]
     let base: [str; 4] = ["foo", "xfoo", "foo_bar", "(foo)"]
     for qm in [QueryMode.Fuzzy, QueryMode.Exact] {
-        assert order_mode("'foo'", base, qm) == [0u64, 2, 3]
-        assert order_mode("'foo'$", base, qm) == [0u64, 2, 3]
-        assert order_mode("!'foo'", base, qm) == [1u64]
-        assert order_mode("!'foo'$", base, qm) == [1u64]
+        assert order_mode("'foo'", base, qm) == [0, 2, 3]
+        assert order_mode("'foo'$", base, qm) == [0, 2, 3]
+        assert order_mode("!'foo'", base, qm) == [1]
+        assert order_mode("!'foo'$", base, qm) == [1]
     }
     let mix: [str; 3] = ["foo", "xfoo", "f_o_o"]
-    assert order_mode("'foo'", mix, .Exact) == [0u64]
-    assert order_mode("!'foo'", mix, .Exact) == [1u64, 2]
+    assert order_mode("'foo'", mix, .Exact) == [0]
+    assert order_mode("!'foo'", mix, .Exact) == [1, 2]
     let quotes: [str; 5] = ["a", "'", "''", "a'b", "_'_"]
     assert order("''", quotes).len() == 4
     assert order_mode("''", quotes, .Exact).len() == 4
-    assert order("!''", quotes) == [0u64]
-    assert order("'''", quotes) == [1u64, 2, 4]
-    assert order_mode("'''", quotes, .Exact) == [1u64, 2, 4]
-    assert order("'a'", ["a", "ab", "ba", "_a_", "(a)", "2a", "a2", "'a'"]) == [0u64, 3, 4, 7]
-    assert order("'foo'", ["foo", "FOO", "Foo", "xFoo", "_FOO_"]) == [0u64, 2, 1, 4]
-    assert order("'Foo'", ["foo", "FOO", "Foo", "xFoo", "_FOO_"]) == [2u64]
+    assert order("!''", quotes) == [0]
+    assert order("'''", quotes) == [1, 2, 4]
+    assert order_mode("'''", quotes, .Exact) == [1, 2, 4]
+    assert order("'a'", ["a", "ab", "ba", "_a_", "(a)", "2a", "a2", "'a'"]) == [0, 3, 4, 7]
+    assert order("'foo'", ["foo", "FOO", "Foo", "xFoo", "_FOO_"]) == [0, 2, 1, 4]
+    assert order("'Foo'", ["foo", "FOO", "Foo", "xFoo", "_FOO_"]) == [2]
     let elines: [str; 10] = ["foo bar", "bar foo", "foobar", "fxoxo bxaxr", "foo\\ bar", "foo\\tbar", "foo\\", "x foo bar y", "xfoo bar", "foo barx"]
-    assert order_mode("foo\\ bar", elines, .Exact) == [0u64, 9, 7, 8]
-    assert order("'foo\\ bar", elines) == [0u64, 9, 7, 8]
-    assert order("'foo\\ bar'", elines) == [0u64, 7]
-    assert order("^foo\\ bar$", elines) == [0u64]
-    assert order_mode("foo\\\\ bar", elines, .Exact) == [4u64]
-    assert order_mode("foo\\tbar", elines, .Exact) == [5u64]
-    assert order_mode("foo\\", elines, .Exact) == [6u64, 4, 5]
-    assert order("!foo\\ bar", ["foo bar", "bar foo", "fxoxo bxaxr"]) == [1u64, 2]
-    assert order("!'foo\\ bar", ["foo bar", "bar foo", "fxoxo bxaxr"]) == [1u64]
-    assert order("foo\\ bar", ["foo bar", "bar foo", "foobar", "fxoxo bxaxr"]) == [0u64, 3]
+    assert order_mode("foo\\ bar", elines, .Exact) == [0, 9, 7, 8]
+    assert order("'foo\\ bar", elines) == [0, 9, 7, 8]
+    assert order("'foo\\ bar'", elines) == [0, 7]
+    assert order("^foo\\ bar$", elines) == [0]
+    assert order_mode("foo\\\\ bar", elines, .Exact) == [4]
+    assert order_mode("foo\\tbar", elines, .Exact) == [5]
+    assert order_mode("foo\\", elines, .Exact) == [6, 4, 5]
+    assert order("!foo\\ bar", ["foo bar", "bar foo", "fxoxo bxaxr"]) == [1, 2]
+    assert order("!'foo\\ bar", ["foo bar", "bar foo", "fxoxo bxaxr"]) == [1]
+    assert order("foo\\ bar", ["foo bar", "bar foo", "foobar", "fxoxo bxaxr"]) == [0, 3]
 }
 
 // ── 6. Anchored matching, KMP fallback, and AnchorSlot ownership ─────────────────────────────────
@@ -2145,16 +2158,9 @@ priv const BOUNDARY_PINS: [BoundaryPin; 27] = [
     BoundaryPin { needle: "a", line: "ba a", fold: .Fold, score: .Some(56), start: 3, end: 4 },
 ]
 
-test "anchored slot, oneshot, and exact_at match the scalar anchor oracle" (seed: u64) {
+test "anchored slot, oneshot, and exact_at match the scalar anchor oracle on seeded inputs" (seed: u64) {
     let t = std.tape.fresh(seed)
     let m = Matcher.new(.Sensitive)
-    for mode in ALL_MODES {
-        for anc in ALL_ANCHORS {
-            assert anchored("", "foo", mode, anc) is .None
-            assert anchored("", "", mode, anc) is .None
-            assert anchored("", "a/b", mode, anc) is .None
-        }
-    }
 
     let syms: [[u8]; 19] = [
         "a", "A", "s", "S", "k", "K", "/", "_", " ", "-", "2",
@@ -2173,7 +2179,7 @@ test "anchored slot, oneshot, and exact_at match the scalar anchor oracle" (seed
             for b in syms[si] { hb.push(b) }
         }
         if hl > 0 && t.pick(10) < 7 {
-            let nl = 1 + t.pick(std.num.min(6u64, hl))
+            let nl = 1 + t.pick(std.num.min(6, hl))
             let start = t.pick(hl - nl + 1)
             for k in 0..nl {
                 let orig = h_idx[start + k]
@@ -2206,10 +2212,21 @@ test "anchored slot, oneshot, and exact_at match the scalar anchor oracle" (seed
                 let ns = std.text.from_utf8_lossy(nb.view_of())
                 let ls = std.text.from_utf8_lossy(hb.view_of())
                 let mode: CaseMode = if cf is .Fold { .Insensitive } else { .Sensitive }
-                let want = ref_anchor_hit(nb.view_of(), hb.view_of(), cf is .Fold, .Exact)
+                let want = ref_anchor_hit(nb.view_of(), hb.view_of(), cf, .Exact)
                 let want_at: Option<u64> = match want { .Some(h) => .Some(h.start), .None => .None }
                 assert exact_at(ns, ls, mode) == want_at
             }
+        }
+    }
+}
+
+test "anchored slot, oneshot, and exact_at pin empty needles, SIMD lengths, and tables" {
+    let m = Matcher.new(.Sensitive)
+    for mode in ALL_MODES {
+        for anc in ALL_ANCHORS {
+            assert anchored("", "foo", mode, anc) is .None
+            assert anchored("", "", mode, anc) is .None
+            assert anchored("", "a/b", mode, anc) is .None
         }
     }
 
@@ -2289,9 +2306,9 @@ test "anchored slot, oneshot, and exact_at match the scalar anchor oracle" (seed
     assert rf.len() == 2
     assert re.len() == 2
     assert re[0].score > rf[0].score
-    assert order("^test", tl) == [0u64]
-    assert order("test$", tl) == [1u64]
-    assert order("'fzz", ["f_z_z", "fzz", "/fzz"]) == [1u64, 2]
+    assert order("^test", tl) == [0]
+    assert order("test$", tl) == [1]
+    assert order("'fzz", ["f_z_z", "fzz", "/fzz"]) == [1, 2]
 
     // Long line exact match at offset 16384.
     let long16 = repeat_str(16384, "a", "needle")
@@ -2328,14 +2345,14 @@ test "anchored KMP fallback, EXACT_KMP_CUT, and AnchorSlot ownership hold" {
         assert slot_span(an, ah_miss, cf, .Boundary) is .None
         assert slot_span(an, ah_hit, cf, .Boundary) == .Some(ByteSpan { start: 401, end: 441 })
     }
-    assert order("'${an}'", [ah_miss, ah_hit]) == [1u64]
+    assert order("'${an}'", [ah_miss, ah_hit]) == [1]
     let un = repeat_str(40, "é", "")
     let uh_miss = repeat_str(300, "é", "")
     let uh_hit = "${uh_miss} ${repeat_str(40, "É", "")}"
     assert slot_span(un, uh_miss, .Fold, .Boundary) is .None
     assert slot_span(un, uh_hit, .Fold, .Boundary) == .Some(ByteSpan { start: 601, end: 681 })
     assert slot_span(un, uh_hit, .Sensitive, .Boundary) is .None
-    assert order("'${un}'", [uh_miss, uh_hit]) == [1u64]
+    assert order("'${un}'", [uh_miss, uh_hit]) == [1]
 
     // Long case-sensitive near-miss past EXACT_KMP_CUT (65536 vs 131072) and cutoff 64 vs 65.
     let n_long = repeat_pair(32768, 'A', 'B', 65520, 0)
@@ -2346,13 +2363,13 @@ test "anchored KMP fallback, EXACT_KMP_CUT, and AnchorSlot ownership hold" {
         assert hit is .None
         assert resume == 0
     }
-    assert oneshot_span(n_long, h_long_miss, false, .Boundary) is .None
-    assert oneshot_span(n_long, h_long_miss, false, .Exact) is .None
-    assert oneshot_score(n_long, h_long_miss, false, .Boundary) is .None
-    assert oneshot_score(n_long, h_long_miss, false, .Exact) is .None
+    assert oneshot_span(n_long, h_long_miss, .Sensitive, .Boundary) is .None
+    assert oneshot_span(n_long, h_long_miss, .Sensitive, .Exact) is .None
+    assert oneshot_score(n_long, h_long_miss, .Sensitive, .Boundary) is .None
+    assert oneshot_score(n_long, h_long_miss, .Sensitive, .Exact) is .None
     assert exact_at(n_long, h_long_miss, .Sensitive) is .None
-    assert oneshot_span(n_long, h_long_hit, false, .Exact) == .Some(ByteSpan { start: 1, end: 65537 })
-    assert oneshot_span(n_long, h_long_hit, false, .Boundary) == .Some(ByteSpan { start: 65538, end: 131074 })
+    assert oneshot_span(n_long, h_long_hit, .Sensitive, .Exact) == .Some(ByteSpan { start: 1, end: 65537 })
+    assert oneshot_span(n_long, h_long_hit, .Sensitive, .Boundary) == .Some(ByteSpan { start: 65538, end: 131074 })
     assert exact_at(n_long, h_long_hit, .Sensitive) == .Some(1)
     let m = Matcher.new(.Sensitive)
     let long_lines: [str; 3] = [h_long_miss.clone(), h_long_miss, h_long_hit]
@@ -2423,7 +2440,7 @@ test "anchored KMP fallback, EXACT_KMP_CUT, and AnchorSlot ownership hold" {
     assert slot64.uni_nf.len() == 0
     assert slot65.lps.len() == 65
     assert slot65.uni_nf.len() == 0
-    let want_mid = oneshot_score(n65, lines65[2], false, .Exact)
+    let want_mid = oneshot_score(n65, lines65[2], .Sensitive, .Exact)
     for _ in 0..8u64 {
         assert m.anchored_score(slot65, lines65[2], .Exact) == want_mid
     }
@@ -2447,11 +2464,11 @@ test "anchored KMP fallback, EXACT_KMP_CUT, and AnchorSlot ownership hold" {
     assert slot_a67.lps.len() == 67
     assert slot_ab.lps.len() == 65
     assert slot_fa.lps.len() == 65
-    let want_a = oneshot_score(n65_a, h66_b, false, .Exact)
+    let want_a = oneshot_score(n65_a, h66_b, .Sensitive, .Exact)
     assert want_a is .Some(_)
     assert ma.anchored_score(slot_a, h66_b, .Exact) == want_a
     assert ma.anchored_score(slot_a67, h66_b, .Exact) is .None
-    assert ma.anchored_score(slot_a67, n67_a, .Exact) == oneshot_score(n67_a, n67_a, false, .Exact)
+    assert ma.anchored_score(slot_a67, n67_a, .Exact) == oneshot_score(n67_a, n67_a, .Sensitive, .Exact)
     assert ma.anchored_span(slot_ab, h66_b, .Exact) == .Some(ByteSpan { start: 2, end: 67 })
     assert ma.anchored_span(slot_ab, n65_a, .Exact) is .None
     // Cross-matcher reuse honors the slot's own fold flag.
@@ -2537,7 +2554,7 @@ test "anchored KMP fallback, EXACT_KMP_CUT, and AnchorSlot ownership hold" {
 
 // ── 7. rank_lines model, sorting, tier ordering, and fast-path guards ────────────────────────────
 
-test "rank_lines matches the filter-score-sort model across queries, limits, and modes" (seed: u64) {
+test "rank_lines matches the filter-score-sort model on seeded queries and corpora" (seed: u64) {
     let t = std.tape.fresh(seed)
     let syms: [str; 12] = ["a", "b", "s", "k", "A", "/", "_", " ", "é", "É", "\u{017f}", "\u{212a}"]
     let prefixes: [str; 10] = ["", "'", "^", "!", "!'", "!^", "", "", "", ""]
@@ -2572,22 +2589,24 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
         let want = ref_rank_lines(mode, query, lines.view_of(), lim, qmode)
         assert_ranked_eq("rank_model", got.view_of(), want.view_of())
     }
+}
 
+test "rank_lines pins tie-breaks, limits, anchors, negation, and cross-width fast paths" {
     // Core semantics: empty query/corpus, tie-breaks, limits, anchors, negation, tier invariance.
     let ms = Matcher.new(.Smart)
     let empty: Vec<str> = []
     assert ms.rank_lines("abc", empty.view_of(), 0, .Fuzzy).len() == 0
-    assert order("", ["b", "a", "cc"]) == [0u64, 1, 2]
-    assert order("", ["", "a", ""]) == [0u64, 2, 1]
-    assert order("!a", ["", "a", ""]) == [0u64, 2]
-    assert order("a", ["b/a/deep/path", "a/b", "a/c"]) == [1u64, 2, 0]
+    assert order("", ["b", "a", "cc"]) == [0, 1, 2]
+    assert order("", ["", "a", ""]) == [0, 2, 1]
+    assert order("!a", ["", "a", ""]) == [0, 2]
+    assert order("a", ["b/a/deep/path", "a/b", "a/c"]) == [1, 2, 0]
     let syn: [str; 4] = ["src/fuzzy/fuzzy.txt", "tests/fuzzy_test.md", "blood", "srv/blood"]
-    assert order("^src", syn) == [0u64]
-    assert order("blood$", syn) == [2u64, 3]
-    assert order("'fuzzy", syn) == [0u64, 1]
-    assert order("^blood$", syn) == [2u64]
-    assert order("blood !test", ["compiler blood", "compiler test", "blood test"]) == [0u64]
-    assert order("compiler blood", ["compiler blood", "compiler", "blood", "compiler blood test"]) == [0u64, 3]
+    assert order("^src", syn) == [0]
+    assert order("blood$", syn) == [2, 3]
+    assert order("'fuzzy", syn) == [0, 1]
+    assert order("^blood$", syn) == [2]
+    assert order("blood !test", ["compiler blood", "compiler test", "blood test"]) == [0]
+    assert order("compiler blood", ["compiler blood", "compiler", "blood", "compiler blood test"]) == [0, 3]
     let lim_lines: [str; 5] = ["abc", "/abc", "xabc", "aXbXc", "zzz"]
     let full = ms.rank_lines("abc", lim_lines, 0, .Fuzzy)
     assert full.len() == 4
@@ -2595,11 +2614,11 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
     assert_ranked_eq("limit len", ms.rank_lines("abc", lim_lines, 5, .Fuzzy).view_of(), full.view_of())
     assert_ranked_eq("limit over", ms.rank_lines("abc", lim_lines, 8, .Fuzzy).view_of(), full.view_of())
     let corpus: [str; 4] = ["src/a_test", "src/a", "test/a", "src/bad_a"]
-    assert order("a !^test !_test$ !'bad", corpus) == [1u64]
+    assert order("a !^test !_test$ !'bad", corpus) == [1]
     assert ms.rank_lines("a !^test !_test$ !'bad", corpus, 99, .Fuzzy).len() == 1
     let tier_lines: [str; 4] = ["pkg/fuzzy/score_test.blood", "pkg/fuzzy/score.blood", "std/text/score.blood", "pkg/my score.blood"]
     assert_ranked_eq("tier perm", ms.rank_lines("pkg 'score !test", tier_lines, 0, .Fuzzy).view_of(), ms.rank_lines("!test 'score pkg", tier_lines, 0, .Fuzzy).view_of())
-    assert order("my\\ score ^pkg/", tier_lines) == [3u64]
+    assert order("my\\ score ^pkg/", tier_lines) == [3]
     let fast_lines: [str; 5] = [
         "", "main", "src/0123456789/main.blood", "src/0123456789/MAIN.blood",
         "pkg/0123456789/0123456789/0123456789/0123456789/0123456789/main.blood",
@@ -2609,9 +2628,9 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
     assert_ranked_eq("single exact", ms.rank_lines("main", fast_lines, 0, .Exact).view_of(), ms.rank_lines("'main", fast_lines, 0, .Fuzzy).view_of())
     assert order("'", fast_lines).len() == 5
     assert order("", fast_lines).len() == 5
-    assert order(".blood$", fast_lines) == [2u64, 3, 4]
-    assert order("^src/", fast_lines) == [2u64, 3]
-    assert order("^main$", fast_lines) == [1u64]
+    assert order(".blood$", fast_lines) == [2, 3, 4]
+    assert order("^src/", fast_lines) == [2, 3]
+    assert order("^main$", fast_lines) == [1]
 
     // Counting sort (160 rows) and heapsort fallback (max_l > 1024 on 70 rows).
     let pool: Vec<str> = ["ab", "ab_x", "x/ab", "ab/z"]
@@ -2677,11 +2696,17 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
         }
         let rs = ms.rank_lines(c.0, ls.view_of(), 0, .Fuzzy)
         assert rs.len() == 8
-        for r in rs.view_of() { assert (r.index % 3) != 2 && score_of(c.0, ls[r.index]) == .Some(r.score) }
+        for r in rs.view_of() {
+            assert (r.index % 3) != 2
+            assert score_of(c.0, ls[r.index]) == .Some(r.score)
+        }
         let rc = mc.rank_lines(c.0, ls.view_of(), 0, .Fuzzy)
         assert rc.len() == 4
         let m_rc = Matcher.new(.Sensitive)
-        for r in rc.view_of() { assert (r.index % 3) == 0 && m_rc.score_only(c.0, ls[r.index]) == .Some(r.score) }
+        for r in rc.view_of() {
+            assert (r.index % 3) == 0
+            assert m_rc.score_only(c.0, ls[r.index]) == .Some(r.score)
+        }
     }
     let tail_sk: [str; 6] = [
         repeat_str(20, "x", "abss"), repeat_str(20, "x", "ab\u{017f}s"),
@@ -2693,8 +2718,8 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
     for r in rt.view_of() { assert score_of("abss", tail_sk[r.index]) == .Some(r.score) }
     let sk_lines: [str; 3] = ["\u{017f}rc/main.blood", "src/0123456789/foo\u{212a}", "src/0123456789/bar"]
     assert order("^src/", sk_lines).len() == 3
-    assert order("k$", sk_lines) == [1u64]
-    assert order("'fook", sk_lines) == [1u64]
+    assert order("k$", sk_lines) == [1]
+    assert order("'fook", sk_lines) == [1]
     assert order("k$", ["\u{212A}", "a\u{212A}", "x", "0123456789abcdef\u{212A}"]).len() == 3
     assert order("s$", ["\u{017F}", "a\u{017F}", "café", "0123456789abcdef\u{017F}"]).len() == 3
     assert order("ka$", ["\u{212A}a", "ka", "xa"]).len() == 2
@@ -2702,7 +2727,7 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
     assert order("^s", ["\u{017F}rc", "src", "xrc"]).len() == 2
     assert order("^k$", ["\u{212A}", "k", "kk"]).len() == 2
     assert order("'test", ["0123456789abc_te\u{017F}t", "0123456789abc_café_test", "0123456789abc_none"]).len() == 2
-    assert order("'test'", ["0123456789abc/étest", "0123456789abc/test", "0123456789abc/testx"]) == [1u64]
+    assert order("'test'", ["0123456789abc/étest", "0123456789abc/test", "0123456789abc/testx"]) == [1]
 
     // Impossible-length ASCII term fast-reject (before is_ascii), preserving Kelvin fold.
     let k1024 = repeat_str(1024, "k", "")
@@ -2710,7 +2735,7 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
     let short_u = "é${repeat_str(1021, "k", "")}"
     let q_pos = "^${k1024}"
     let q_neg = "!^${k1024}"
-    assert order(q_pos, [short_a.clone(), short_u.clone(), k1024.clone()]) == [2u64]
+    assert order(q_pos, [short_a.clone(), short_u.clone(), k1024.clone()]) == [2]
     let rn = ms.rank_lines(q_neg, [short_a, short_u.clone(), k1024], 0, .Fuzzy)
     assert rn.len() == 2
     assert rn[0].index == 0
@@ -2741,7 +2766,7 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
     let t4k = parse_terms("^kkkk", .Fuzzy)
     let p4k: Vec<TermPrep> = [make_term_prep(t4k[0].text, true)]
     assert rank_one(mut ms, t4k.view_of(), ord0, mut p4k, "\u{212a}") is .None
-    assert order("^k", ["\u{212a}"]) == [0u64]
+    assert order("^k", ["\u{212a}"]) == [0]
     assert order("^kk", ["\u{212a}"]).len() == 0
     let mi = Matcher.new(.Insensitive)
     assert mi.rank_lines("^\u{212a}", ["k"], 0, .Fuzzy).len() == 1
@@ -2776,9 +2801,9 @@ test "rank_lines matches the filter-score-sort model across queries, limits, and
     assert ms.anchored_span(slot_p, sl[0], .Suffix) is .Some(_)
     assert ms.anchored_span(slot_p, sl[1], .Suffix) is .Some(_)
     assert ms.anchored_span(slot_p, sl[2], .Suffix) is .None
-    assert oneshot_span("k", "\u{212a}${pa}", true, .Prefix) == .Some(ByteSpan { start: 0, end: 3 })
-    assert oneshot_score("src", wl[1], true, .Whole) is .None
-    assert oneshot_score("src", wl[0], true, .Whole) is .Some(_)
+    assert oneshot_span("k", "\u{212a}${pa}", .Fold, .Prefix) == .Some(ByteSpan { start: 0, end: 3 })
+    assert oneshot_score("src", wl[1], .Fold, .Whole) is .None
+    assert oneshot_score("src", wl[0], .Fold, .Whole) is .Some(_)
 }
 
 test "term_order_by_tier and rank_lines stay linear and stable across 20k terms" {
@@ -2800,7 +2825,10 @@ test "term_order_by_tier and rank_lines stay linear and stable across 20k terms"
     let ord20k = term_order_by_tier(ts20k.view_of())
     assert ts20k.len() == 20_000
     assert ord20k.len() == 20_000
-    for i in 0..10_000u64 { assert ord20k[i] == 10_000 + i && ord20k[10_000 + i] == i }
+    for i in 0..10_000u64 {
+        assert ord20k[i] == 10_000 + i
+        assert ord20k[10_000 + i] == i
+    }
     let m = Matcher.new(.Smart)
     let empty: Vec<str> = []
     assert m.rank_lines(q20k, empty.view_of(), 0, .Fuzzy).len() == 0
@@ -2812,7 +2840,7 @@ test "term_order_by_tier and rank_lines stay linear and stable across 20k terms"
 
 // ── 8. Record scanning oracle and CRLF / skip-hint / bounds pins ─────────────────────────────────
 
-test "scan_ascii_records matches the scalar reference across CRLF, bounds, and skip hints" (seed: u64) {
+test "scan_ascii_records matches the scalar reference on seeded inputs" (seed: u64) {
     let t = std.tape.fresh(seed)
     let syms: [[u8]; 15] = [
         "a", "b", "s", "k", "x", "A", "B", "\r", "\n", "\r\n", [0u8], "é", "É", "\u{017f}", "\u{212a}",
@@ -2855,7 +2883,9 @@ test "scan_ascii_records matches the scalar reference across CRLF, bounds, and s
         }
         let _ = assert_scan_parity("seeded", nv, tv, pos0, stop0, sep, fold, goal, skip_byte, skip_flags, max_hits)
     }
+}
 
+test "scan_ascii_records handles non-ASCII needles, CRLF, bounds, skip hints, and folded Exists" {
     // Non-ASCII needles across short SIMD and long paths, split UTF-8, CRLF, and max_hits = 1.
     let records: [Vec<u8>; 9] = [
         b"s".to_vec(), b"\xc3\xa9".to_vec(), b"\xc3\x89".to_vec(), b"\xc3x\xa9".to_vec(),
@@ -2911,22 +2941,22 @@ test "scan_ascii_records matches the scalar reference across CRLF, bounds, and s
     assert m.scan_ascii_records(b"foo", simd_nl.view_of(), 0, 4, '\n', .Sensitive, .Score, 0, 0, 0, mut hits) == 4
     assert hits.len() == 1
     assert hits[0].start == 0
-    assert hits[0].len_cr == (4u64 << 1u64)
+    assert hits[0].len_cr == (4u64 << 1)
     hits.clear()
     assert m.scan_ascii_records(b"\xc3\xa9", b"\xc3\xa9\r\n", 0, 3, '\n', .Sensitive, .Score, 0, 0, 0, mut hits) == 3
     assert hits.len() == 1
-    assert hits[0].len_cr == (3u64 << 1u64)
+    assert hits[0].len_cr == (3u64 << 1)
     hits.clear()
     assert m.scan_ascii_records(b"foo\r", b"zz\nfoo\r\n", 3, 7, '\n', .Sensitive, .Score, 0, 0, 0, mut hits) == 7
     assert hits.len() == 1
     assert hits[0].start == 3
-    assert hits[0].len_cr == (4u64 << 1u64)
+    assert hits[0].len_cr == (4u64 << 1)
 
     let crlf_simd = bytes_with_tail(b"foo\r\nbar", b"", 64)
     hits.clear()
     assert m.scan_ascii_records(b"foo", b"foo\r\nbar", 0, 5, '\n', .Sensitive, .Score, 0, 0, 0, mut hits) == 5
     assert hits.len() == 1
-    assert hits[0].len_cr == ((3u64 << 1u64) | 1)
+    assert hits[0].len_cr == ((3u64 << 1) | 1)
     assert assert_scan_parity("crlf_8", b"foo", b"foo\r\nbar", 0, 8, '\n', .Sensitive, .Score, 0, 0, 0) == 1
     assert assert_scan_parity("crlf_r", b"foo\r", b"foo\r\nbar", 0, 5, '\n', .Sensitive, .Score, 0, 0, 0) == 0
     assert assert_scan_parity("crlf_s", b"foo", crlf_simd.view_of(), 0, 5, '\n', .Sensitive, .Score, 0, 0, 0) == 1
@@ -2934,7 +2964,7 @@ test "scan_ascii_records matches the scalar reference across CRLF, bounds, and s
     hits.clear()
     assert m.scan_ascii_records(b"\xc3\xa9", b"\xc3\xa9\r\nbar", 0, 4, '\n', .Sensitive, .Score, 0, 0, 0, mut hits) == 4
     assert hits.len() == 1
-    assert hits[0].len_cr == ((2u64 << 1u64) | 1)
+    assert hits[0].len_cr == ((2u64 << 1) | 1)
     assert assert_scan_parity("crlf_ur", b"\xc3\xa9\r", b"\xc3\xa9\r\nbar", 0, 4, '\n', .Sensitive, .Score, 0, 0, 0) == 0
 
     // Separator-colliding skip hints disabled and bounds clamped.
