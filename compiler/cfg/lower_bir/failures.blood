@@ -375,7 +375,7 @@ priv fn lower_callee_fwd(source: Cfg, sigs: blood.Sigs, callee: blood.Callee) ->
             }
             LowerFwdCallee.None
         }
-        blood.Callee.SelfRef => if source.is_forwarding_helper() { .Fn } else { .None }
+        .SelfRef => if source.is_forwarding_helper() { .Fn } else { .None }
         blood.Callee.Slot { slot } => {
             let si = slot.to_u64()
             if si < sigs.slot.len() {

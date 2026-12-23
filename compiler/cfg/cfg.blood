@@ -427,7 +427,7 @@ priv fn term_count_preds(t: Term, bi: u64, mut preds: Vec<u64>, mut first_pred: 
 /// Increments `preds[to]` when in range, saturating at `std.u32.MAX`.
 priv fn add_incoming_edge(mut preds: Vec<u32>, to: BlockId) {
     let ti = blood.Ordinal.index(to)
-    if ti < preds.len() && preds[ti] < std.u32.MAX { preds[ti] += 1u32 }
+    if ti < preds.len() && preds[ti] < std.u32.MAX { preds[ti] += 1 }
 }
 
 /// Counts every incoming edge across all block rows, including unreachable ones (counting
