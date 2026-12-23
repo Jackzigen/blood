@@ -296,7 +296,7 @@ priv fn lint_k2_decl_pkg_kinds(decls: [V2Decl], program: blood.drive_core.PkgPro
         if std_pkgs.contains(d.name.pkg) || d.is_test || !entry_labels.contains(d.name.label) { continue }
         let full = blood.declared_join(d.name.ns, d.name.label)
         if entries.contains(full) && d.path != "" { lint_mark_binary_pkg(mut kinds, d.path) }
-        if !blood.ingest.vis_is_private(d.store_name) && (d.name.label == "main" || full == DEAD_PROGRAM_ENTRY) && !q_is_test_file(d.path) {
+        if !blood.ingest.vis_is_private(d.store_name) && (blood.check.provide_entry_name(full) || full == DEAD_PROGRAM_ENTRY) && !q_is_test_file(d.path) {
             any_entry = true
             if has_user_pkg { lint_mark_binary_pkg(mut kinds, d.path) }
         }

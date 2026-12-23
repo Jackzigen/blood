@@ -1095,3 +1095,35 @@ test "lint_load_config treats backslash as separator only under Windows flavor" 
         assert sys_probe.text.contains("invalid $ws/pkg/sub/blood-lint.json")
     }
 }
+
+test "issue #1821: library package with only Type.main passes check, is not classified as binary by lint, and has no implicit build entry" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = lc_quiet()
+        defer { lc_restore(quiet) }
+        let dir = std.os.temp_dir(sse_tmp(), "issue-1821-lib-method-main")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/ws"
+        let db = "$dir/db"
+        let lib_src = "namespace repro;\npub struct Page { pub code: u64 }\npub struct Banner {}\npub struct Card { pub val: u64 }\npub trait HasMain { fn main(c: Self) -> u64; }\nimpl HasMain for Card { fn main(c: Card) -> u64 { c.val } }\npub service Layout { fn main() -> u64; }\npub fn Page.main(p: Page) -> u64 { p.code }\npub fn Banner.main() -> u64 { 7u64 }\npub fn render(p: Page, c: Card) -> u64 { p.main() + Banner.main() + c.main() + HasMain.main(c) }\npub fn use_layout() -> u64 needs { Layout } { Layout.main() }\npub fn lib_export(p: Page, c: Card) -> u64 { render(p, c) }\n"
+        b2b_put(root, "workspace.blood", "Workspace { members: [\"std\", \"pkg/repro\"] }\n")
+        b2b_put(root, "std/package.blood", "Package { name: \"std\", trust: .Std }\n")
+        b2b_put(root, "std/lib.blood", "namespace std;\n")
+        b2b_put(root, "pkg/repro/package.blood", "Package { name: \"repro\", src: \".\" }\n")
+        b2b_put(root, "pkg/repro/main.blood", lib_src)
+        let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 7, b: 2, c: 9, d: 81 }, "")?
+        // 1. Check succeeds (calling p.main() from ordinary fn render is accepted).
+        let ck = b2b_check(root, db, id)
+        assert ck.code == 0u8
+        // 2. Lint treats pkg/repro as a library (not a binary), so unwired_export does not fire on lib_export/Page.main/Banner.main.
+        let lint_out = b2b_lint(root, b2b_inv(db, Command.Lint { targets: ["pkg/repro"], fix: Option<Apply>.None }), id)
+        assert lint_out.code == 0u8 && !lint_out.text.contains("unwired_export")
+        // 3. Omitted build entry refuses with missing entry: field instead of mistaking Page.main for a program entry.
+        let sys = blood.drive_core.system_disk()
+        let cmd = Command.Build { entry: "", out: "" }
+        let resolved = cli_resolve_build_cmd(mut sys, cmd, "$root/pkg/repro")
+        assert match resolved {
+            Result.Ok(_) => false
+            Result.Err(msg) => msg.contains("has no `entry:` field")
+        }
+    }
+}
