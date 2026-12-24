@@ -49,6 +49,16 @@ test "a folded header line in a streamed reply unfolds and frames" {
     assert fetch_refused(1024, "HTTP/1.1 200 OK\r\nX-A: a\n b\r\nContent-Length: 0\r\n\r\n", false)
 }
 
+test "a folded reply keeps its header lines" {
+    let r = fetch_reader("HTTP/1.1 200 OK\r\nX-First: 1\r\nX-A: a\r\n b\r\nContent-Length: 0\r\n\r\n", 1024, false)?
+    let h = client_fetch_parse_headers(reader_header_lines(r), .Get, "", 200)?
+    assert h.get("X-First") is .Some(_)
+}
+
+test "a folded interim reply that closes is still refused" {
+    assert fetch_refused(1024, "HTTP/1.1 103 Early Hints\r\nConnection: close\r\nX-A: a\r\n    b\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false)
+}
+
 priv fn fetch_refusal(url: str, allow_http: bool, allow_private_ips: bool, headers: str) -> Option<http.FetchError>
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, HostLookup } {
     let parsed: http.Url = http.parse_url(url) catch {
