@@ -387,12 +387,21 @@ test "parse_reply_head accepts Content-Length: 0 on 204 and refuses other 1xx an
         "HTTP/1.1 204 No Content\r\nContent-Length: 0, 5\r\n\r\n",
         "HTTP/1.1 204 No Content\r\nContent-Length: 0, 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n",
-        "HTTP/1.1 200 OK\r\nX-Fold: a\r\n b\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nX-Bare: a\nContent-Length: 0\r\n\r\n",
     ]
     for raw in bad_replies {
         assert reply_bad(raw)
     }
+    // RFC 9112 §5.2: a client replaces an obs-fold with spaces and reads the value. The span
+    // parser parses borrowed bytes and stays strict; the owning entries unfold in place.
+    let folded = reply_of("HTTP/1.1 200 OK\r\nX-A: a\r\n b\r\nContent-Length: 3\r\n\r\nabc", false)?
+    assert folded.status == 200 && body_is(folded, "abc")
+    assert http.reply_header(folded, "X-A")? == "a b"
+    let htab_fold = reply_of("HTTP/1.1 200 OK\r\nX-A: a\r\n\tb\r\nContent-Length: 0\r\n\r\n", false)?
+    assert htab_fold.status == 200 && http.reply_header(htab_fold, "X-A")? == "a b"
+    let fold_last = reply_of("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-A: a\r\n bc\r\n\r\nabc", false)?
+    assert body_is(fold_last, "abc") && http.reply_header(fold_last, "X-A")? == "a bc"
+    assert (try http.parse_reply_head(b"HTTP/1.1 200 OK\r\nX-A: a\r\n b\r\nContent-Length: 3\r\n\r\nabc", false)) is .Err(_)
     // 204 with unambiguous Content-Length: 0 is tolerated on the client parser as Empty.
     let head_204_cl0 = http.parse_reply_head(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n", false)?
     assert head_204_cl0.status == 204 && head_204_cl0.framing is .Empty

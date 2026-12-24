@@ -614,9 +614,55 @@ pub fn http.parse_reply(rx: [u8], head_only: bool) -> http.Reply fails { http.Ba
     http.parse_reply_bounded(rx, head_only, http.MAX_REPLY_BODY)?
 }
 
+/// RFC 9112 §5.2 client-side unfolding for a complete reply head at the start of `rx`: a
+/// header line whose next line begins with SP or HTAB (obs-fold) is folded into the field
+/// value by replacing the fold (CRLF plus the following SP/HTAB run) with one SP octet, so
+/// `X-A: a\r\n b` reads as `X-A: a b` and a HTAB fold reads the same way. Returns
+/// `.Some((head, shift))` with the unfolded head bytes and how many wire bytes the folds
+/// dropped, or `.None` when the head holds no fold (callers parse `rx` directly) or the
+/// head has not ended within the `MAX_REPLY_HEAD` window (the strict parser reports that
+/// as usual). `body_start` in the unfolded head is `shift` bytes ahead of the wire bytes,
+/// so callers add `shift` back to index `rx` for the body.
+priv fn http.unfolded_reply_head_copy(rx: [u8]) -> Option<(Vec<u8>, u64)> {
+    let n: u64 = rx.len
+    let limit: u64 = if n > http.MAX_REPLY_HEAD + 2u64 { http.MAX_REPLY_HEAD + 2u64 } else { n }
+    let out: Vec<u8> = Vec.new()
+    let seg: u64 = 0u64
+    let shift: u64 = 0u64
+    let at: u64 = 0u64
+    loop {
+        if at + 1u64 >= limit { return .None }
+        if rx[at] == 13u8 && rx[at + 1u64] == 10u8 {
+            let next: u64 = at + 2u64
+            if next + 1u64 < limit && rx[next] == 13u8 && rx[next + 1u64] == 10u8 {
+                out.push_bytes(rx[seg..next + 2u64])
+                return .Some((out, shift))
+            }
+            if next < limit && (rx[next] == 32u8 || rx[next] == 9u8) {
+                let ws_end: u64 = loop (j: u64 = next) { if j < limit && (rx[j] == 32u8 || rx[j] == 9u8) { continue(j + 1u64) } else { break j } }
+                out.push_bytes(rx[seg..at])
+                out.push(32u8)
+                seg = ws_end
+                shift += ws_end - next + 1u64
+                at = ws_end
+                continue
+            }
+            at += 2u64
+            continue
+        }
+        at += 1u64
+    }
+}
+
 /// `parse_reply` under a caller's own cap: a body past `max_body` is `BodyTooLarge`, refused before it is copied out.
 pub fn http.parse_reply_bounded(rx: [u8], head_only: bool, max_body: u64) -> http.Reply fails { http.BadReply, http.BodyTooLarge } {
-    let head: http.ReplyHead = http.parse_reply_head(rx, head_only)?
+    let head: http.ReplyHead = match unfolded_reply_head_copy(rx) {
+        .None => http.parse_reply_head(rx, head_only)?,
+        .Some((copy, shift)) => {
+            let h: http.ReplyHead = http.parse_reply_head(copy.view_of(), head_only)?
+            http.ReplyHead { status: h.status, minor: h.minor, headers: h.headers, framing: h.framing, body_start: h.body_start + shift }
+        },
+    }
     let trailers: str = ""
     let body: Vec<u8> = match head.framing {
         http.BodyFraming.Empty => Vec.new(),

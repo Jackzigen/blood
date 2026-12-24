@@ -319,7 +319,19 @@ priv fn http.take_final_head(
             },
             .Some(end) => {
                 if end > cap + 2 { fail http.BadReply { at: cap } }
-                let sp = parse_reply_head_span(rx.view_of()[0..end], head_only)?
+                let folded: Option<(Vec<u8>, u64)> = unfolded_reply_head_copy(rx.view_of()[0..end])
+                let (sp, head): (ReplyHeadSpan, ReplyHead) = match folded {
+                    .None => {
+                        let s: ReplyHeadSpan = parse_reply_head_span(rx.view_of()[0..end], head_only)?
+                        (s, reply_head_at(rx.view_of(), s))
+                    },
+                    .Some((copy, shift)) => {
+                        let s: ReplyHeadSpan = parse_reply_head_span(copy.view_of(), head_only)?
+                        let wire: ReplyHeadSpan = ReplyHeadSpan { status: s.status, minor: s.minor, head_start: s.head_start + shift, head_end: s.head_end + shift, framing: s.framing, body_start: s.body_start + shift }
+                        let h: ReplyHead = reply_head_at(copy.view_of(), s)
+                        (wire, ReplyHead { status: h.status, minor: h.minor, headers: h.headers, framing: h.framing, body_start: h.body_start + shift })
+                    },
+                }
                 if sp.status >= 100 && sp.status < 200 && sp.status != 101 {
                     let conn = fetch_conn_tokens(rx.view_of()[sp.head_start..sp.head_end])
                     if conn.close || conn.upgrade { fail BadReply { at: sp.head_start } }
@@ -330,7 +342,7 @@ priv fn http.take_final_head(
                     scan = 0
                     continue
                 }
-                return .Some((reply_head_at(rx.view_of(), sp), sp.head_start))
+                return .Some((head, sp.head_start))
             },
         }
     }
