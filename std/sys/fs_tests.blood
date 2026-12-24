@@ -2890,6 +2890,29 @@ test "Fs.with_lock holds and releases on SimFs too" {
     }
 }
 
+test "Fs.with_lock names the lock file when the lock is contended" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let dir: str = std.os.temp_dir("/tmp", "b2_fs_lock_path")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let lock: str = std.path.join(dir, "owner.lock")
+        let holder: std.os.Fd = std.sys.Fs.open(lock, std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move holder)
+        std.sys.Fs.lock(holder, std.os.FlockMode.Exclusive)?
+        let err: Option<std.sys.IoError> = try {
+            let _: bool = std.sys.Fs.with_lock(lock, std.os.FlockMode.ExclusiveNonBlocking, || -> bool { true })?
+            Option<std.sys.IoError>.None
+        } catch {
+            e => Option<std.sys.IoError>.Some { value: e },
+        }
+        if err is .Some(e) {
+            assert e.kind is std.sys.IoKind.WouldBlock
+            assert e.path == lock
+        } else {
+            assert false
+        }
+    }
+}
+
 test "Fs.write_durable_os writes through a lossless OsPath" {
     provide { std.os.Libc, std.sys.SystemFs } {
         let dir: str = std.os.temp_dir("/tmp", "b2_fs_wd_os")?
