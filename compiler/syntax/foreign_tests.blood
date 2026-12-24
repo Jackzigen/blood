@@ -375,6 +375,21 @@ test "foreign_syntax: rejects foreign spellings with Blood answers via parse" {
     assert ft_refusals("namespace t;\nfn f(x: u64) -> u64 { x + 1 }\n").len() == 0
 }
 
+test "foreign_syntax: leaves the block string opener refusal alone" {
+    // A `"""` opener without a line break is refused by the block string scanner itself, and
+    // the text after it is the string's first line, never Blood code — so the `#` answer
+    // ("a comment starts with `//`") must not replace the scanner's refusal, which already
+    // names the whole fix (`"""#version 330` in shader text, `#!/bin/sh` in shell text).
+    let after_hash = ft_word("fn f() {\n    assert \"\"\"#version 330\n\"\"\".len() > 0\n}")
+    assert after_hash == "expected line break after block string opener"
+    let after_space_hash = ft_word("fn f() {\n    let s = \"\"\" #x\n\"\"\"\n    let _ = s\n}")
+    assert after_space_hash == "expected line break after block string opener"
+    let after_plain = ft_word("fn f() {\n    assert \"\"\"abc 330\n\"\"\".len() > 0\n}")
+    assert after_plain == "expected line break after block string opener"
+    // A `#` in a code position still gets the comment answer.
+    assert ft_word("fn f() {\n    x = #y\n}").contains("comment")
+}
+
 test "foreign_syntax: handles closure, default, doc-dot, and multiline contexts" {
     let from_pipe_self = ft_word("fn f(x: T = |a: |from, u64| -> u64, self| 1) {}")
     assert from_pipe_self.contains("r#self") && !from_pipe_self.contains("receiver")

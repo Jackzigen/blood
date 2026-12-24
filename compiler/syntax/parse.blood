@@ -433,6 +433,11 @@ priv fn parse_widen_sites(src: str, move diags: Vec<Diag>) -> Rejected {
 priv fn parse_says_little(d: Diag) -> bool {
     for arg in d.args {
         if arg is DiagArg.Word { text } {
+            // The block string scanner already names its whole fix, and everything after a
+            // `"""` on the same line is that string's first line, never Blood code — glossing
+            // the refusal position only misreads it (a leading `#` there reads as a comment
+            // answer).
+            if text == "expected line break after block string opener" { return false }
             return text.starts_with("expected ") || text.starts_with("unsupported ")
                 || text.contains("unsupported token")
                 || text.contains("use `r#")
