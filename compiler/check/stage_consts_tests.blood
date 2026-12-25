@@ -385,3 +385,21 @@ test "const and std.Clone reject affine @interior_mut structs while accepting pl
     assert ct_check_program_at("${hdr}fn ok(move c: std.cell.Cell<u64>) -> std.cell.Cell<u64> { id_any(move c) }", "app.ok", "src/main.blood")?.cfg.blocks.rows.len() > 0
     assert ct_check_program_at("${hdr}fn ok(s: [std.cell.Cell<u64>]) -> u64 { need_clone_ref<[std.cell.Cell<u64>]>(s) }", "app.ok", "src/main.blood")?.cfg.blocks.rows.len() > 0
 }
+
+test "a staged const body refuses a stored closure literal as invalid_const_expression" {
+    let tree = blood.parse("namespace repro\npub const K: u64 = { let g: fn(u64) -> u64 = |x: u64| -> u64 { x + 1 }; g(1) }")?
+    let idx: Vec<u32> = [0]
+    let rows = blood.resolve.resolve_items(tree, idx, blood.Names { bindings: Map.new(), by_hash: Map.new(), prelude: [] })?
+    let defs: Map<blood.Hash, blood.Def> = Map.new()
+    let hashes: Vec<blood.Hash> = []
+    for i in 0..rows.len() {
+        let h = blood.resolve.group_plain_hash(rows[i].draft.def, tree.items[i].span)?
+        hashes.push(h)
+        defs.insert(h, rows[i].draft.def.clone())
+    }
+    let env = cc_env_of(rows[0].draft.def, defs)?
+    assert try { let _ = check_const_staged(rows[0].draft, env)?; false } catch {
+        blood.Rejected { diags } => diags.len() >= 1 && diags[0].code is .InvalidConstExpression
+        _ => ?
+    }
+}
