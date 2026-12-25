@@ -45,4 +45,4 @@ CI runs constant-time checks and known test vectors. That is not an audit, and t
 - `--dev` builds have no constant-time tests. Never use real secrets in one.
 - Argon2 is outside these checks.
 
-See the full list of [checks and gaps](../pkg/tls/README.md#ci-verification-coverage), the [`std.crypto` limits](../std/crypto/README.md) and the [guide for auditors](../pkg/tls/tls-audit-onboarding.md).
+See the full list of [checks and gaps](https://github.com/anomalyco/blood/blob/dev/pkg/tls/README.md#ci-verification-coverage), the [`std.crypto` limits](https://github.com/anomalyco/blood/blob/dev/std/crypto/README.md) and the [guide for auditors](https://github.com/anomalyco/blood/blob/dev/pkg/tls/tls-audit-onboarding.md).
