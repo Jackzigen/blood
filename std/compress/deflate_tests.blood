@@ -3522,3 +3522,16 @@ test "deflate round-trips deterministically and matches scratch and zlib parity"
         }
     }
 }
+
+test "deflate level 9 does not lose to level 8 on repeated lines that count up" {
+    let text: str = ""
+    for k in 4000..8000u64 {
+        let v = k * 2
+        text.push("     <triangle v1=\"${v + 1}\" v2=\"$v\" v3=\"${v + 2}\"/>\n")
+    }
+    let src = std.bytes.of_str(text)
+    let eight = deflate_level(src.view_of(), 8)
+    let nine = deflate_level(src.view_of(), 9)
+    assert inflate(nine.view_of(), Options { max_out: src.len() })?.view_of() == src.view_of()
+    assert nine.len() <= eight.len() + eight.len() / 100
+}

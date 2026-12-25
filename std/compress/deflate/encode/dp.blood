@@ -27,7 +27,7 @@ priv fn plan_effort(level: u8) -> PlanEffort {
     } else if level == 8u8 {
         PlanEffort { key_dear: 5, key_cheap: 6, short_dear: 3, short_cheap: 4, long: 8, depth: 4, cover: 16, apart: 1_024, max_marks: 68 }
     } else {
-        PlanEffort { key_dear: 4, key_cheap: 6, short_dear: 3, short_cheap: 4, long: 4, depth: 8, cover: 32, apart: 512, max_marks: 132 }
+        PlanEffort { key_dear: 4, key_cheap: 6, short_dear: 3, short_cheap: 4, long: 4, depth: 8, cover: 16, apart: 512, max_marks: 132 }
     }
 }
 
